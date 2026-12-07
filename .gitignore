@@ -4,3 +4,6 @@ coverage/
 .env
 *.log
 .DS_Store
+
+# Default output folder of apps/web/e2e/smoke.ts
+e2e-screenshots/

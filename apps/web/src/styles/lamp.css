@@ -1,0 +1,72 @@
+/*
+ * The lamp: the one loud element. A recessed bezel with a coloured lens.
+ *   pending   unlit            queued    white
+ *   running   amber, steady    retrying  amber, FLASHING (signal-box convention for "wait")
+ *   succeeded green            failed    red
+ *   skipped / cancelled  unlit with a bar across (the route was never set)
+ */
+.lamp {
+  --lens: var(--lamp-unlit);
+  --glow: transparent;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--lamp-size, 14px);
+  height: var(--lamp-size, 14px);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--lens) 55%, white) 0 18%, var(--lens) 60%);
+  box-shadow:
+    0 0 0 2px var(--lamp-ring),
+    0 0 10px 2px var(--glow);
+}
+.lamp--queued {
+  --lens: var(--lamp-white);
+}
+.lamp--running {
+  --lens: var(--lamp-amber);
+  --glow: color-mix(in srgb, var(--lamp-amber) 65%, transparent);
+}
+.lamp--retrying {
+  --lens: var(--lamp-amber);
+  --glow: color-mix(in srgb, var(--lamp-amber) 65%, transparent);
+  animation: lamp-flash 1s steps(1, end) infinite;
+}
+.lamp--succeeded {
+  --lens: var(--lamp-green);
+  --glow: color-mix(in srgb, var(--lamp-green) 55%, transparent);
+}
+.lamp--failed {
+  --lens: var(--lamp-red);
+  --glow: color-mix(in srgb, var(--lamp-red) 60%, transparent);
+}
+.lamp--skipped,
+.lamp--cancelled {
+  --lens: var(--lamp-unlit);
+}
+.lamp--skipped::after,
+.lamp--cancelled::after {
+  content: '';
+  position: absolute;
+  inset: 45% -3px;
+  background: var(--lamp-ring);
+  border-radius: 1px;
+}
+
+@keyframes lamp-flash {
+  50% {
+    --glow: transparent;
+    background: var(--lamp-unlit);
+    box-shadow: 0 0 0 2px var(--lamp-ring);
+  }
+}
+
+/* Reduced motion: no flashing; a dashed ring still tells "retrying" apart from "running". */
+@media (prefers-reduced-motion: reduce) {
+  .lamp--retrying {
+    animation: none;
+    box-shadow:
+      0 0 0 2px var(--lamp-ring),
+      0 0 0 4px var(--panel),
+      0 0 0 5.5px var(--lamp-amber);
+  }
+}

@@ -1,0 +1,57 @@
+/*
+ * FlowForge design tokens — "signal box".
+ * A run moving through a graph is a train moving through a track layout; the UI borrows the railway
+ * mimic panel: a painted panel surface, dark track, and lamps that light as the run progresses.
+ * The lamps are the one loud element. Everything else stays quiet.
+ */
+:root {
+  /* Surfaces */
+  --panel: #c8d0c4; /* painted mimic panel: the main surface */
+  --panel-raised: #dde3d9; /* inspector, inputs, table rows on hover */
+  --panel-sunk: #b9c2b5; /* wells: code blocks, the event log */
+  --slate: #26343a; /* frame rail, track, primary text */
+  --slate-soft: #43514f; /* secondary text — 5.2:1 on --panel */
+  --rule: #a3ad9f; /* hairlines between rows */
+
+  /* Action colour: railway enamel blue */
+  --enamel: #1f4e8c;
+  --enamel-press: #173c6c;
+  --on-enamel: #f3f6f1;
+
+  /* Lamps: the run states */
+  --lamp-green: #22a35a;
+  --lamp-amber: #f0a202;
+  --lamp-red: #d3263a;
+  --lamp-white: #f7f9f4;
+  --lamp-unlit: #9ba79a;
+  --lamp-ring: #1a2529;
+
+  /* Type */
+  --font: 'Archivo Variable', 'Archivo', system-ui, sans-serif;
+  --font-code: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', monospace;
+  --condensed: 75%;
+
+  /* Scale, after Bringhurst's classic progression: 12 14 16 18 21 24 36 48 */
+  --t-12: 0.75rem;
+  --t-14: 0.875rem;
+  --t-16: 1rem;
+  --t-18: 1.125rem;
+  --t-21: 1.3125rem;
+  --t-24: 1.5rem;
+  --t-36: 2.25rem;
+  --t-48: 3rem;
+
+  /* Space: 4px base */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  /* Radii follow hierarchy, not one value everywhere */
+  --r-track: 2px; /* track sections (nodes), inputs */
+  --r-control: 6px; /* buttons */
+  --rail-width: 84px;
+}

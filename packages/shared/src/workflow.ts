@@ -97,6 +97,12 @@ export type WorkflowDefinition = z.infer<typeof WorkflowDefinitionSchema>;
 /** Shape *before* defaults are applied — what a client may send. */
 export type WorkflowDefinitionInput = z.input<typeof WorkflowDefinitionSchema>;
 
+/** Structured form of a template-reference problem (in the Zod issue's `params`). */
+export interface TaskReferenceIssue {
+  code: 'UNKNOWN_REFERENCE' | 'SELF_REFERENCE' | 'NOT_UPSTREAM';
+  ref: string;
+}
+
 export function describeDagError(error: DagError): string {
   switch (error.code) {
     case 'EMPTY_GRAPH':
@@ -129,11 +135,19 @@ function validateTaskReferences(
     const ancestors = new Set(getAncestors(task.key, dependencies));
     for (const ref of extractTaskReferences(task.config)) {
       let message: string | undefined;
-      if (!keys.has(ref)) message = `Task "${task.key}" references unknown task "${ref}"`;
-      else if (ref === task.key) message = `Task "${task.key}" cannot reference its own output`;
-      else if (!ancestors.has(ref))
+      let code: TaskReferenceIssue['code'] | undefined;
+      if (!keys.has(ref)) {
+        code = 'UNKNOWN_REFERENCE';
+        message = `Task "${task.key}" references unknown task "${ref}"`;
+      } else if (ref === task.key) {
+        code = 'SELF_REFERENCE';
+        message = `Task "${task.key}" cannot reference its own output`;
+      } else if (!ancestors.has(ref)) {
+        code = 'NOT_UPSTREAM';
         message = `Task "${task.key}" references "${ref}", which is not upstream of it. Add "${ref}" (or a task after it) to dependsOn.`;
-      if (message) ctx.addIssue({ code: 'custom', message, path: ['tasks', index, 'config'] });
+      }
+      // `params` carries the same facts as data, so a UI can word the problem its own way.
+      if (message && code) ctx.addIssue({ code: 'custom', message, path: ['tasks', index, 'config'], params: { code, ref } satisfies TaskReferenceIssue });
     }
   });
 }

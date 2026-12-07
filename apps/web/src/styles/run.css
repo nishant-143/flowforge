@@ -1,0 +1,180 @@
+.run__title {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-size: var(--t-36);
+}
+.run__facts {
+  display: flex;
+  gap: var(--s-5);
+  margin: 0;
+  font-size: var(--t-14);
+}
+.run__facts dt {
+  color: var(--slate-soft);
+}
+.run__facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+.run__stream--live::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--lamp-green);
+  vertical-align: 1px;
+}
+.run__stream--reconnecting,
+.run__stream--failed {
+  color: #8a5a00;
+}
+.run__hint {
+  padding: var(--s-2) var(--s-5) 0;
+  font-size: var(--t-14);
+  color: var(--slate-soft);
+}
+
+/* Diagram on top, event log beneath it, detail panel on the right for the full height. */
+.run__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-rows: minmax(0, 1fr) minmax(160px, 34%);
+  min-height: 0;
+}
+.run__diagram {
+  grid-column: 1;
+  grid-row: 1;
+}
+.run__body > .inspector {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.run .section {
+  cursor: pointer;
+}
+
+/* Event log: the train describer. */
+.log {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 2px solid var(--slate);
+  background: var(--panel-sunk);
+}
+.log__title {
+  padding: var(--s-2) var(--s-5);
+  font-size: var(--t-14);
+  font-weight: 650;
+}
+.log__list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 var(--s-3);
+  overflow-y: auto;
+  list-style: none;
+  font-size: var(--t-14);
+}
+.log__line {
+  display: grid;
+  grid-template-columns: 4ch 9ch 1fr;
+  gap: var(--s-3);
+  padding: 2px var(--s-5);
+}
+.log__seq {
+  color: var(--slate-soft);
+  text-align: right;
+}
+.log__time {
+  color: var(--slate-soft);
+}
+.log__line--good .log__text {
+  color: #0f5c31;
+}
+.log__line--bad .log__text {
+  color: #8f1424;
+  font-weight: 600;
+}
+.log__line--warn .log__text {
+  color: #7a4f00;
+}
+.log__line--log .log__text {
+  font-style: italic;
+}
+.log__task {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.log__task:hover {
+  text-decoration: underline;
+}
+
+/* Task detail */
+.task-detail__status {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-weight: 600;
+}
+.task-detail__error {
+  font-weight: 600;
+  color: #8f1424;
+}
+.task-detail__json {
+  max-height: 320px;
+  margin: var(--s-2) 0 0;
+  padding: var(--s-3);
+  overflow: auto;
+  border-radius: var(--r-track);
+  background: var(--panel-sunk);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.attempts {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-14);
+}
+.attempts__item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+.attempts__error,
+.attempts__worker {
+  display: block;
+  font-size: var(--t-12);
+}
+.attempts__error {
+  color: #8f1424;
+}
+
+@media (max-width: 900px) {
+  .run__body {
+    grid-template-columns: 1fr;
+    grid-template-rows: 55vh auto auto;
+  }
+  .run__body > .inspector {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .log {
+    max-height: 40vh;
+  }
+  .run__facts {
+    flex-wrap: wrap;
+  }
+}

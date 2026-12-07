@@ -1,0 +1,266 @@
+/* Workflow page: header strip + full-bleed diagram + inspector. Fills the viewport. */
+/*
+ * Flex column, not `grid-template-rows: auto auto 1fr`: notices above the body come and go, and with
+ * a fixed row template the body would land in an `auto` row whenever one is missing (it did — the run
+ * page collapsed to a third of the screen). Here the body is always the one that grows.
+ */
+.workflow,
+.run {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 560px;
+}
+.editor,
+.run__body {
+  flex: 1;
+}
+
+.workflow__header,
+.run__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-5);
+  padding: var(--s-3) var(--s-5);
+  border-bottom: 2px solid var(--slate);
+}
+.workflow__back {
+  flex-basis: 100%;
+  font-size: var(--t-14);
+  font-weight: 600;
+  color: var(--slate-soft);
+  text-decoration: none;
+}
+.workflow__back::before {
+  content: '‹ ';
+}
+.workflow__back:hover {
+  color: var(--slate);
+  text-decoration: underline;
+}
+.workflow__name {
+  font-size: var(--t-36);
+}
+.workflow__name-button {
+  padding: 0;
+  border: 0;
+  border-bottom: 2px dashed transparent;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: text;
+}
+.workflow__name-button:hover {
+  border-bottom-color: var(--slate-soft);
+}
+.workflow__rename {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.workflow__name-input {
+  width: min(60vw, 420px);
+  font-size: var(--t-24);
+  font-weight: 650;
+  font-stretch: var(--condensed);
+}
+.workflow__state {
+  font-size: var(--t-14);
+  color: var(--slate-soft);
+}
+.workflow__tabs {
+  display: flex;
+  gap: var(--s-1);
+}
+.workflow__tab {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-control);
+  color: var(--slate);
+  font-size: var(--t-14);
+  font-weight: 600;
+  text-decoration: none;
+}
+.workflow__tab:hover {
+  background: var(--panel-raised);
+}
+.workflow__tab.active {
+  background: var(--slate);
+  color: var(--lamp-white);
+}
+.workflow__actions {
+  display: flex;
+  gap: var(--s-2);
+  margin-left: auto;
+}
+.workflow__notice {
+  margin: var(--s-3) var(--s-5) 0;
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  min-height: 0;
+}
+.editor__canvas {
+  position: relative;
+}
+.editor__toolbar {
+  position: absolute;
+  z-index: 5;
+  top: var(--s-3);
+  left: var(--s-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2);
+  border: 1.5px solid var(--slate);
+  border-radius: var(--r-control);
+  background: var(--panel-raised);
+}
+.editor__toolbar-label {
+  padding: 0 var(--s-1);
+  font-size: var(--t-12);
+  font-weight: 600;
+  color: var(--slate-soft);
+}
+.editor__empty {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+  width: min(90%, 380px);
+  transform: translate(-50%, -50%);
+}
+.editor__empty .heading {
+  font-size: var(--t-24);
+}
+
+/* Inspector: the side panel for the selected thing. */
+.inspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s-5);
+  border-left: 2px solid var(--slate);
+  background: var(--panel-raised);
+}
+.inspector__title {
+  font-size: var(--t-24);
+  overflow-wrap: anywhere;
+}
+.inspector__subtitle {
+  margin-bottom: var(--s-2);
+  font-size: var(--t-14);
+  font-weight: 650;
+}
+.inspector__issues,
+.inspector__problems ul {
+  margin: 0;
+  padding: var(--s-2) var(--s-3) var(--s-2) var(--s-5);
+  border-left: 3px solid var(--lamp-red);
+  background: #f6dcdc;
+  color: #7c1020;
+  font-size: var(--t-14);
+}
+.inspector__row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-3);
+}
+.inspector__row--method {
+  grid-template-columns: 104px 1fr;
+}
+.inspector__group {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+  padding: var(--s-4) 0 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+.inspector__group legend {
+  padding: 0;
+  font-size: var(--t-14);
+  font-weight: 650;
+}
+.inspector__data {
+  font-size: var(--t-12);
+  color: var(--slate-soft);
+}
+.inspector__data ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin: var(--s-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.inspector__data code {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: var(--panel-sunk);
+  color: var(--slate);
+  white-space: nowrap; /* a template is one token: never break it across lines */
+}
+.inspector__delete {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+/* Dialogs */
+.dialog {
+  width: min(92vw, 480px);
+  padding: var(--s-5);
+  border: 2px solid var(--slate);
+  border-radius: var(--r-control);
+  background: var(--panel-raised);
+  color: var(--slate);
+}
+.dialog::backdrop {
+  background: color-mix(in srgb, var(--slate) 55%, transparent);
+}
+.dialog__title {
+  margin-bottom: var(--s-4);
+  font-size: var(--t-24);
+}
+.dialog__body {
+  display: grid;
+  gap: var(--s-4);
+}
+.dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
+@media (max-width: 900px) {
+  .workflow,
+  .run {
+    height: auto;
+  }
+  .editor,
+  .run__body {
+    flex: none;
+  }
+  .editor {
+    grid-template-columns: 1fr;
+  }
+  .editor__canvas {
+    height: 60vh;
+  }
+  .inspector {
+    border-left: 0;
+    border-top: 2px solid var(--slate);
+  }
+  .workflow__actions {
+    margin-left: 0;
+  }
+}

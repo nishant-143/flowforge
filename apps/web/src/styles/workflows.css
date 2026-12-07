@@ -1,0 +1,73 @@
+.register__search {
+  width: min(100%, 260px);
+}
+
+/* The register: a ledger of workflows, not a wall of cards. */
+.register {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-14);
+}
+.register th {
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 2px solid var(--slate);
+  font-weight: 600;
+  text-align: left;
+  color: var(--slate-soft);
+}
+.register td {
+  padding: var(--s-3);
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+.register tbody tr:hover {
+  background: color-mix(in srgb, var(--panel-raised) 70%, transparent);
+}
+.register__lamp {
+  width: 40px;
+  padding-top: 15px;
+}
+.register__name {
+  font-size: var(--t-18);
+  font-weight: 650;
+  font-stretch: var(--condensed);
+  color: var(--slate);
+  text-decoration: none;
+}
+.register__name:hover {
+  text-decoration: underline;
+}
+.register__description {
+  max-width: 60ch;
+  color: var(--slate-soft);
+}
+.register__run {
+  color: var(--slate);
+  text-decoration: none;
+}
+.register__run:hover {
+  text-decoration: underline;
+}
+.register__more {
+  margin-top: var(--s-4);
+}
+
+.register-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+  max-width: 56ch;
+  padding: var(--s-6) 0;
+}
+.register-empty__title {
+  font-size: var(--t-24);
+}
+
+@media (max-width: 720px) {
+  .register th:nth-child(3),
+  .register td:nth-child(3),
+  .register th:nth-child(5),
+  .register td:nth-child(5) {
+    display: none;
+  }
+}

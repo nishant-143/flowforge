@@ -40,7 +40,7 @@ with retries, failure isolation, resume-from-failure, live status, and full hist
 | Transform language | **JSONata** | Running user JS (`eval`, `vm`) is a remote-code-execution hole. JSONata is a declarative query language with no I/O access |
 | Passwords | argon2id | Memory-hard; current OWASP recommendation |
 | Logging | pino | Structured JSON logs, fast |
-| Frontend | **React + Vite**, React Router, **TanStack Query**, **Zustand**, **@xyflow/react** (React Flow), Tailwind | See §7 |
+| Frontend | **React + Vite**, React Router, **TanStack Query**, **Zustand**, **@xyflow/react** (React Flow), plain CSS with design tokens (no Tailwind: one small token file fits a single, deliberate visual identity better than utility classes) | See §7 and FRONTEND.md |
 | Tests | Vitest, Supertest, real Postgres/Redis in Docker | Concurrency bugs don't show up against mocks |
 | Local infra | Docker Compose | Postgres + Redis with one command |
 
@@ -219,9 +219,9 @@ apps/server     ONE backend codebase, TWO process types (a "modular monolith", l
                   src/api.ts     Express REST (+ SSE, triggers later)      npm run dev:api
                   src/worker.ts  BullMQ consumer: executors + orchestrator  npm run dev:worker
                 Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
-apps/web        React + Vite frontend
+apps/web        React + Vite frontend (npm run dev → :5173, proxies /api to :4000); e2e/smoke.ts drives real Chrome
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
+docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), FRONTEND.md (phase 6), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
 ```
 
 ## 10. Build plan
@@ -234,6 +234,6 @@ docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2
 | 3 ✅ | Execution engine: queue, worker, executors, orchestrator | Redis, BullMQ internals, row locking, fan-in race |
 | 4 ✅ | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
 | 5 ✅ | Run events + SSE | Pub/Sub, replay, horizontal scaling |
-| 6 | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |
+| 6 ✅ | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |
 | 7 | Triggers (webhook, cron) + credentials | HMAC/secret URLs, distributed cron, encryption |
 | 8 | Hardening: SSRF, rate limits, chaos tests, load test | Failure injection, observability |

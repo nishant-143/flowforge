@@ -1,0 +1,112 @@
+.shell {
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+/* The rail: the signal box cabinet. Dark, narrow, always there. */
+.rail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  height: 100vh;
+  padding: var(--s-4) var(--s-1);
+  background: var(--slate);
+  color: #c3ccc0;
+}
+.rail__mark {
+  display: grid;
+  place-items: center;
+  margin-bottom: var(--s-4);
+  color: var(--lamp-white);
+}
+.rail__link {
+  width: 100%;
+  padding: var(--s-2) var(--s-1);
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--t-12);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.rail__link:hover {
+  background: #33454c;
+  color: var(--lamp-white);
+}
+.rail__link.active {
+  background: #33454c;
+  color: var(--lamp-white);
+  box-shadow: inset 3px 0 0 var(--lamp-green);
+}
+.rail__spacer {
+  flex: 1;
+}
+.rail__user {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #33454c;
+  color: var(--lamp-white);
+  font-size: var(--t-14);
+  font-weight: 650;
+}
+
+.shell__main {
+  min-width: 0;
+}
+
+/* Page header shared by list pages */
+.page {
+  max-width: 1120px;
+  padding: var(--s-6) var(--s-6) var(--s-7);
+}
+.page__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s-4);
+  margin-bottom: var(--s-5);
+}
+.page__title {
+  font-size: var(--t-48);
+  margin-right: auto;
+}
+
+@media (max-width: 720px) {
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .rail {
+    position: static;
+    flex-direction: row;
+    height: auto;
+    padding: var(--s-2) var(--s-3);
+  }
+  .rail__mark {
+    margin: 0 var(--s-2) 0 0;
+  }
+  .rail__link {
+    width: auto;
+    padding: var(--s-2) var(--s-3);
+  }
+  .rail__link.active {
+    box-shadow: inset 0 -3px 0 var(--lamp-green);
+  }
+  .page {
+    padding: var(--s-5) var(--s-4);
+  }
+  .page__title {
+    font-size: var(--t-36);
+  }
+}

@@ -1,8 +1,8 @@
 import type { WorkflowDefinition } from '@flowforge/shared';
-import { and, desc, eq, ilike, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { Database } from '../../db/client.js';
-import { workflows, workflowVersions, type Workflow } from '../../db/schema.js';
+import { workflowRuns, workflows, workflowVersions, type RunStatus, type Workflow } from '../../db/schema.js';
 import { badRequest, notFound, preconditionFailed } from '../../lib/errors.js';
 import type { CreateWorkflowInput, ListWorkflowsQuery, UpdateWorkflowInput } from './workflows.schemas.js';
 
@@ -18,6 +18,11 @@ export interface WorkflowSummary {
   archived: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** List rows also carry the latest run, so the list can show each workflow's current state at a glance. */
+export interface WorkflowListItem extends WorkflowSummary {
+  lastRun: { id: string; status: RunStatus; createdAt: Date } | null;
 }
 
 export interface WorkflowDetail extends WorkflowSummary {
@@ -75,7 +80,7 @@ export class WorkflowService {
    * `id` breaks ties between rows with identical timestamps; without it, ties could be skipped.
    * Cost is O(page size) via the (owner_id, updated_at, id) index, however deep you page.
    */
-  async list(ownerId: string, query: ListWorkflowsQuery): Promise<{ items: WorkflowSummary[]; nextCursor: string | null }> {
+  async list(ownerId: string, query: ListWorkflowsQuery): Promise<{ items: WorkflowListItem[]; nextCursor: string | null }> {
     const conditions: SQL[] = [
       eq(workflows.ownerId, ownerId),
       query.archived ? isNotNull(workflows.archivedAt) : isNull(workflows.archivedAt),
@@ -96,8 +101,26 @@ export class WorkflowService {
 
     const page = rows.slice(0, query.limit);
     const last = page.at(-1);
+
+    // Latest run per workflow in ONE query for the whole page (not one per row: the N+1 problem).
+    // DISTINCT ON keeps the first row per workflow_id in ORDER BY order, i.e. the newest run; the
+    // (workflow_id, created_at desc) index makes each lookup an index probe.
+    const lastRuns = page.length
+      ? await this.db
+          .selectDistinctOn([workflowRuns.workflowId], {
+            workflowId: workflowRuns.workflowId,
+            id: workflowRuns.id,
+            status: workflowRuns.status,
+            createdAt: workflowRuns.createdAt,
+          })
+          .from(workflowRuns)
+          .where(inArray(workflowRuns.workflowId, page.map((w) => w.id)))
+          .orderBy(workflowRuns.workflowId, desc(workflowRuns.createdAt))
+      : [];
+    const lastRunBy = new Map(lastRuns.map(({ workflowId, ...run }) => [workflowId, run]));
+
     return {
-      items: page.map(toSummary),
+      items: page.map((w) => ({ ...toSummary(w), lastRun: lastRunBy.get(w.id) ?? null })),
       nextCursor: rows.length > query.limit && last ? encodeCursor(last.updatedAt, last.id) : null,
     };
   }

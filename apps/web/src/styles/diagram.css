@@ -1,0 +1,149 @@
+/* Shared diagram look: the mimic panel. */
+.diagram {
+  position: relative;
+  min-height: 0;
+  background: var(--panel);
+}
+.diagram .react-flow__pane {
+  cursor: default;
+}
+
+/* A track section (task). Rectangular, nearly square corners — it's a piece of track, not a card. */
+.section {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  width: 210px;
+  padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4);
+  border: 2px solid var(--slate);
+  border-radius: var(--r-track);
+  background: var(--panel-raised);
+  color: var(--slate);
+}
+.section .lamp {
+  margin-top: 3px;
+}
+.section--selected {
+  outline: 3px solid var(--enamel);
+  outline-offset: 2px;
+}
+.section--invalid {
+  border-color: var(--lamp-red);
+  border-style: dashed;
+}
+.section--skipped,
+.section--cancelled,
+.section--pending {
+  color: var(--slate-soft);
+}
+.section__body {
+  min-width: 0;
+}
+.section__name {
+  overflow: hidden;
+  font-size: var(--t-16);
+  font-weight: 650;
+  font-stretch: var(--condensed);
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.section__meta {
+  margin-top: 2px;
+  font-size: var(--t-12);
+  color: var(--slate-soft);
+}
+.section__key {
+  margin-left: var(--s-1);
+  font-weight: 600;
+  color: var(--slate);
+}
+.section__state {
+  margin-top: var(--s-1);
+  font-size: var(--t-12);
+  font-weight: 600;
+}
+.section__detail {
+  display: block;
+  font-weight: 400;
+  color: var(--slate-soft);
+}
+.section__issue {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -2px;
+  right: -2px;
+  padding: var(--s-1) var(--s-2);
+  background: #f6dcdc;
+  border-left: 3px solid var(--lamp-red);
+  color: #7c1020;
+  font-size: var(--t-12);
+  line-height: 1.35;
+}
+
+/* Connection points: small square terminals on the section ends. */
+.section__handle.react-flow__handle {
+  width: 10px;
+  height: 14px;
+  border: 2px solid var(--slate);
+  border-radius: 1px;
+  background: var(--panel-raised);
+}
+.section__handle.react-flow__handle:hover {
+  background: var(--enamel);
+}
+
+/* Track */
+.react-flow__edge-path.track {
+  stroke: var(--slate);
+  stroke-width: 5;
+}
+.react-flow__edge-path.track--selected {
+  stroke: var(--enamel);
+}
+.track__light {
+  fill: none;
+  stroke: var(--lamp-white);
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+.react-flow__connectionline path,
+.react-flow__connection-path {
+  stroke: var(--enamel);
+  stroke-width: 3;
+  stroke-dasharray: 6 4;
+}
+
+/* Zoom controls */
+.diagram .react-flow__controls {
+  display: flex;
+  flex-direction: column;
+  border: 1.5px solid var(--slate);
+  border-radius: var(--r-control);
+  overflow: hidden;
+  background: var(--panel-raised);
+}
+.diagram .react-flow__controls-button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: none;
+  color: var(--slate);
+  cursor: pointer;
+}
+.diagram .react-flow__controls-button:last-child {
+  border-bottom: 0;
+}
+.diagram .react-flow__controls-button svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+.diagram .react-flow__attribution {
+  background: transparent;
+  font-size: 10px;
+}

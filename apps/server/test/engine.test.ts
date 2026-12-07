@@ -208,6 +208,23 @@ describe('at-least-once delivery', () => {
 });
 
 describe('runs API', () => {
+  it('the workflow list shows each workflow\'s latest run (one query per page, not per row)', async () => {
+    const def = { tasks: [{ key: 'a', name: 'a', type: 'log' as const, dependsOn: [], config: { message: 'hi' } }] };
+    const ran = await request().post('/api/workflows').set('Authorization', alice).send({ name: 'ran twice', definition: def });
+    const never = await request().post('/api/workflows').set('Authorization', alice).send({ name: 'never ran', definition: def });
+    const first = await request().post(`/api/workflows/${ran.body.workflow.id}/runs`).set('Authorization', alice).send({});
+    await new Promise((r) => setTimeout(r, 5));
+    const second = await request().post(`/api/workflows/${ran.body.workflow.id}/runs`).set('Authorization', alice).send({});
+    expect(first.body.run.id).not.toBe(second.body.run.id);
+
+    const list = await request().get('/api/workflows').set('Authorization', alice);
+    const byName = new Map(list.body.items.map((w: any) => [w.name, w]));
+    expect((byName.get('ran twice') as any).lastRun).toMatchObject({ id: second.body.run.id });
+    expect((byName.get('ran twice') as any).lastRun.status).toMatch(/queued|running|succeeded/);
+    expect((byName.get('never ran') as any).lastRun).toBeNull();
+    expect(never.status).toBe(201);
+  });
+
   it('cannot run a workflow without a saved definition', async () => {
     const wf = await request().post('/api/workflows').set('Authorization', alice).send({ name: 'empty' });
     const res = await request().post(`/api/workflows/${wf.body.workflow.id}/runs`).set('Authorization', alice).send({});
