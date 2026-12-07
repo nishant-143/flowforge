@@ -219,7 +219,7 @@ apps/server     ONE backend codebase, TWO process types (a "modular monolith", l
                 Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
 apps/web        React + Vite frontend
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4)
+docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
 ```
 
 ## 10. Build plan
