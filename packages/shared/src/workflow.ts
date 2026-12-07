@@ -78,7 +78,9 @@ export const WorkflowDefinitionSchema = z
     const result = analyzeDag(def.tasks.map((t) => ({ id: t.key, dependsOn: t.dependsOn })));
     if (result.ok) return;
     for (const error of result.errors) {
-      const taskIndex = 'taskId' in error ? def.tasks.findIndex((t) => t.key === error.taskId) : -1;
+      // Point every error at a concrete task so the editor can highlight it (for a cycle: its first member).
+      const taskKey = 'taskId' in error ? error.taskId : error.code === 'CYCLE' ? error.cycle[0] : undefined;
+      const taskIndex = taskKey === undefined ? -1 : def.tasks.findIndex((t) => t.key === taskKey);
       ctx.addIssue({
         code: 'custom',
         message: describeDagError(error),

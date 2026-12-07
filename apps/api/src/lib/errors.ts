@@ -31,3 +31,11 @@ export function isPgError(err: unknown, code: string): err is { code: string; co
   const candidate = (err as { cause?: unknown })?.cause ?? err;
   return typeof candidate === 'object' && candidate !== null && (candidate as { code?: unknown }).code === code;
 }
+
+/** 412: the client's If-Match revision is stale — someone else changed the resource first. */
+export const preconditionFailed = (currentRevision: number) =>
+  new AppError(412, 'REVISION_CONFLICT', 'The workflow was modified by someone else. Reload and retry.', { currentRevision });
+
+/** 428: the client tried to modify without saying which revision it based the change on. */
+export const preconditionRequired = () =>
+  new AppError(428, 'PRECONDITION_REQUIRED', 'If-Match header with the current ETag is required for this request');

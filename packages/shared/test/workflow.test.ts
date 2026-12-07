@@ -60,5 +60,6 @@ describe('WorkflowDefinitionSchema', () => {
     cyclic.tasks.pop();
     const cycleResult = WorkflowDefinitionSchema.safeParse(cyclic);
     expect(cycleResult.error?.issues[0]?.message).toMatch(/^Dependency cycle: (a → b → a|b → a → b)$/);
+    expect(cycleResult.error?.issues[0]?.path).toEqual(['tasks', expect.any(Number)]);
   });
 });

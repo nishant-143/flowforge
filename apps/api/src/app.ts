@@ -10,6 +10,8 @@ import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { AuthService } from './modules/auth/auth.service.js';
 import { TokenService } from './lib/tokens.js';
+import { workflowsRouter } from './modules/workflows/workflows.routes.js';
+import { WorkflowService } from './modules/workflows/workflows.service.js';
 import type { Env } from './config/env.js';
 
 export interface AppDeps {
@@ -26,11 +28,12 @@ export interface AppDeps {
 export function createApp({ db, env, logger }: AppDeps): Express {
   const tokens = new TokenService(env.JWT_ACCESS_SECRET, env.ACCESS_TOKEN_TTL_SECONDS);
   const auth = new AuthService(db, tokens, env.REFRESH_TOKEN_TTL_DAYS);
+  const workflowService = new WorkflowService(db);
 
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
-  app.use(cors({ origin: env.CORS_ORIGIN.split(','), credentials: true }));
+  app.use(cors({ origin: env.CORS_ORIGIN.split(','), credentials: true, exposedHeaders: ['ETag', 'Location'] }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   app.use(pinoHttp({ logger, autoLogging: env.NODE_ENV !== 'test' }));
@@ -41,6 +44,8 @@ export function createApp({ db, env, logger }: AppDeps): Express {
   });
 
   app.use('/api/auth', authRouter(auth, tokens, { secureCookies: env.NODE_ENV === 'production' }));
+
+  app.use('/api/workflows', workflowsRouter(workflowService, tokens));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

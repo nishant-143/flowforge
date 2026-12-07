@@ -92,7 +92,9 @@ delivers a job twice, the worker's conditional `UPDATE` makes the duplicate a no
 users(id, email UNIQUE, password_hash, created_at)
 refresh_tokens(id, user_id, token_hash, family_id, expires_at, revoked_at)
 
-workflows(id, owner_id, name, description, current_version_id, archived_at, created_at, updated_at)
+workflows(id, owner_id, name, description, revision, current_version, archived_at, created_at, updated_at)
+   -- revision: bumps on every change, exposed as HTTP ETag (optimistic concurrency)
+   -- current_version: latest version number (0 = draft with no definition yet)
 workflow_versions(id, workflow_id, version, definition JSONB, created_by, created_at)
    UNIQUE(workflow_id, version)  -- immutable, never updated 
 
@@ -223,7 +225,7 @@ docs/           this file + notes
 |---|---|---|
 | 0 ✅ | Monorepo, Docker infra, shared schema + DAG engine with tests | Graphs, topological sort, cycle detection, schema-first design |
 | 1 ✅ | DB schema + migrations, auth (register/login/refresh/logout) | Migrations, hashing, JWT, refresh rotation, transactions |
-| 2 | Workflow CRUD + immutable versions | Ownership/authorization, JSONB, optimistic concurrency |
+| 2 ✅ | Workflow CRUD + immutable versions | Ownership/authorization, JSONB, optimistic concurrency |
 | 3 | Execution engine: queue, worker, executors, orchestrator | Redis, BullMQ internals, row locking, fan-in race |
 | 4 | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
 | 5 | Run events + SSE | Pub/Sub, replay, horizontal scaling |
