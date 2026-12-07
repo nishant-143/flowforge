@@ -69,7 +69,7 @@ export class RunService {
     return this.get(ownerId, runId);
   }
 
-  private async assertOwned(ownerId: string, runId: string): Promise<void> {
+  async assertOwned(ownerId: string, runId: string): Promise<void> {
     const [row] = await this.db.select({ id: workflowRuns.id }).from(workflowRuns).where(and(eq(workflowRuns.id, runId), eq(workflowRuns.ownerId, ownerId)));
     if (!row) throw notFound('Run not found');
   }

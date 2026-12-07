@@ -9,6 +9,8 @@ export interface ExecutorContext {
   /** Aborted on timeout (and, in phase 4, on cancellation). Executors must pass it to any I/O. */
   signal: AbortSignal;
   logger: Logger;
+  /** Records a user-visible log line as a 'task.log' run event (streamed live to the UI). */
+  emitLog: (level: string, message: string) => Promise<void>;
 }
 
 /** Strategy pattern: one function per task type, selected by `task.type`. */

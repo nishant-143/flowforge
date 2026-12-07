@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigserial, index, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { WorkflowDefinition } from '@flowforge/shared';
 
 /**
@@ -143,6 +143,11 @@ export const workflowRuns = pgTable(
     input: jsonb('input').notNull().default({}),
     error: jsonb('error'),
     resumeCount: integer('resume_count').notNull().default(0),
+    /**
+     * Last event sequence number issued for this run. Incremented by the same UPDATE that locks the
+     * run row, so events of one run get CONTIGUOUS numbers (1, 2, 3, …) in COMMIT order.
+     */
+    eventSeq: integer('event_seq').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp('started_at', { withTimezone: true }),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -216,3 +221,28 @@ export const taskAttempts = pgTable(
 );
 
 export type TaskAttempt = typeof taskAttempts.$inferSelect;
+
+/**
+ * Append-only event log of everything that happened in a run — the source for live updates (SSE),
+ * reconnect replay, and the run timeline in the UI. Written in the SAME transaction as the state change
+ * it describes, so "state changed" and "event recorded" can never disagree.
+ */
+export const runEvents = pgTable(
+  'run_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => workflowRuns.id, { onDelete: 'cascade' }),
+    /** Per-run, contiguous, commit-ordered. This (not `id`) is the SSE event id / reconnect cursor. */
+    seq: integer('seq').notNull(),
+    type: text('type').notNull(),
+    taskKey: text('task_key'),
+    data: jsonb('data').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  // Doubles as the index for the replay query: WHERE run_id = ? AND seq > ? ORDER BY seq
+  (t) => [uniqueIndex('run_events_run_seq_unique').on(t.runId, t.seq)],
+);
+
+export type RunEventRow = typeof runEvents.$inferSelect;

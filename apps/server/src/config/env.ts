@@ -22,6 +22,13 @@ const EnvSchema = z.object({
   /** A queued task not picked up for this long is re-enqueued (its job may have been lost). */
   STUCK_QUEUED_AFTER_MS: z.coerce.number().int().positive().default(60_000),
   RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(10_000),
+  /**
+   * SSE safety net: every open stream re-checks Postgres this often (and sends a keep-alive), so an
+   * event whose Pub/Sub notification was lost still arrives. Also keeps proxies from closing idle streams.
+   */
+  SSE_CATCHUP_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
+  /** Prefix for Redis Pub/Sub channels (lets several environments/test files share one Redis). */
+  EVENTS_CHANNEL_PREFIX: z.string().min(1).default('flowforge'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

@@ -106,8 +106,8 @@ task_runs(id, run_id, task_key, status, attempt, max_attempts, output JSONB, err
    UNIQUE(run_id, task_key)
 task_attempts(id, task_run_id, attempt, status, error, worker_id, started_at, finished_at)   -- history
    -- task_runs also has heartbeat_at, next_attempt_at; workflow_runs has resume_count (phase 4)
-run_events(id BIGSERIAL, run_id, task_run_id, type, level, message, data JSONB, created_at)
-   INDEX(run_id, id)  -- SSE replay cursor
+run_events(id BIGSERIAL, run_id, seq, type, task_key, data JSONB, created_at)
+   UNIQUE(run_id, seq)  -- per-run contiguous seq = SSE id / replay cursor; allocated from workflow_runs.event_seq (phase 5)
 
 credentials(id, owner_id, name, type, ciphertext, iv, auth_tag, created_at)
 triggers(id, workflow_id, type 'webhook'|'cron', config JSONB, secret_hash, enabled)
@@ -184,11 +184,13 @@ sequenceDiagram
 
 ## 6. Real-time updates
 
-Workers insert `run_events` rows inside the completion transaction, then `PUBLISH run:{runId}` to Redis.
-Every API instance that has a browser watching that run is `SUBSCRIBE`d and forwards to the browser
-over SSE. On (re)connect, the browser sends `Last-Event-ID`; the API replays missed events from
-`run_events` first, then streams live ones — so no updates are lost even though Redis Pub/Sub is
-fire-and-forget.
+Every state transition appends `run_events` rows in the same transaction, numbered `seq = 1, 2, 3…`
+per run (contiguous, in commit order). After COMMIT the writer `PUBLISH`es them on `<prefix>:run:{runId}`.
+Every API instance with a browser watching that run is `SUBSCRIBE`d and forwards over SSE. Pub/Sub is
+only a doorbell: streams subscribe first, then read the backlog from Postgres, detect gaps by `seq`,
+and re-check Postgres every 15 s, so lost messages only delay delivery. Reconnects send `Last-Event-ID`.
+Cancellation also publishes on `<prefix>:control` so workers abort within milliseconds (heartbeat remains
+the fallback). Details: `docs/REALTIME.md`.
 
 ## 7. Frontend architecture
 
@@ -219,7 +221,7 @@ apps/server     ONE backend codebase, TWO process types (a "modular monolith", l
                 Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
 apps/web        React + Vite frontend
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
+docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
 ```
 
 ## 10. Build plan
@@ -231,7 +233,7 @@ docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2
 | 2 ✅ | Workflow CRUD + immutable versions | Ownership/authorization, JSONB, optimistic concurrency |
 | 3 ✅ | Execution engine: queue, worker, executors, orchestrator | Redis, BullMQ internals, row locking, fan-in race |
 | 4 ✅ | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
-| 5 | Run events + SSE | Pub/Sub, replay, horizontal scaling |
+| 5 ✅ | Run events + SSE | Pub/Sub, replay, horizontal scaling |
 | 6 | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |
 | 7 | Triggers (webhook, cron) + credentials | HMAC/secret URLs, distributed cron, encryption |
 | 8 | Hardening: SSRF, rate limits, chaos tests, load test | Failure injection, observability |

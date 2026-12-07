@@ -8,6 +8,7 @@ import { createApp } from '../src/app.js';
 import { loadEnv } from '../src/config/env.js';
 import { createDb } from '../src/db/client.js';
 import { createRedis } from '../src/lib/redis.js';
+import { RedisEventBus, type EventBus } from '../src/modules/events/event-bus.js';
 import { Orchestrator } from '../src/modules/execution/orchestrator.js';
 import { BullTaskQueue, createTaskWorker } from '../src/modules/execution/queue.js';
 import { Reconciler } from '../src/modules/execution/reconciler.js';
@@ -26,6 +27,8 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     STALE_TASK_AFTER_MS: '1000',
     STUCK_QUEUED_AFTER_MS: '1000',
     RECONCILE_INTERVAL_MS: '200',
+    // Unique Pub/Sub namespace per test file (like the queue name): files can't hear each other's events.
+    EVENTS_CHANNEL_PREFIX: `test-${randomUUID()}`,
     ...envOverrides,
   });
   const { db, pool } = createDb(env.DATABASE_URL, 30);
@@ -34,12 +37,13 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
   const queueName = `test-${randomUUID()}`;
   const redis = createRedis(env.REDIS_URL);
   const taskQueue = new BullTaskQueue(redis, queueName);
-  const orchestrator = new Orchestrator(db, taskQueue, logger);
-  const app = createApp({ db, env, logger, taskQueue });
+  const bus = new RedisEventBus(redis, env.EVENTS_CHANNEL_PREFIX, logger);
+  const orchestrator = new Orchestrator(db, taskQueue, bus, logger);
+  const app = createApp({ db, env, logger, taskQueue, bus });
   const workers: Worker[] = [];
 
   /** Starts an in-process worker — the same code `src/worker.ts` runs, minus process plumbing. */
-  function startWorker(opts: { concurrency?: number; workerId?: string; orchestrator?: Orchestrator } = {}): Worker {
+  function startWorker(opts: { concurrency?: number; workerId?: string; orchestrator?: Orchestrator; bus?: EventBus; listenForCancel?: boolean } = {}): Worker {
     const processor = createTaskProcessor({
       db,
       orchestrator: opts.orchestrator ?? orchestrator,
@@ -48,6 +52,11 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
       heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS,
     });
     const worker = createTaskWorker(redis, queueName, opts.concurrency ?? 10, processor);
+    if (opts.listenForCancel !== false) {
+      void (opts.bus ?? bus).subscribeControl((msg) => {
+        if (msg.type === 'cancel') processor.abort(msg.taskRunIds);
+      });
+    }
     workers.push(worker);
     return worker;
   }
@@ -64,18 +73,19 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
   }
 
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE users, refresh_tokens, workflows, workflow_versions, workflow_runs, task_runs, task_attempts CASCADE`);
+    await db.execute(sql`TRUNCATE users, refresh_tokens, workflows, workflow_versions, workflow_runs, task_runs, task_attempts, run_events CASCADE`);
   });
   afterAll(async () => {
     await Promise.all(reconcilers.map((r) => r.stop()));
     await Promise.all(workers.map((w) => w.close()));
     await taskQueue.queue.obliterate({ force: true });
     await taskQueue.close();
+    await bus.close();
     redis.disconnect();
     await pool.end();
   });
 
-  return { app, db, env, taskQueue, orchestrator, startWorker, createReconciler, queueName, request: () => supertest(app) };
+  return { app, db, env, bus, logger, taskQueue, orchestrator, startWorker, createReconciler, queueName, request: () => supertest(app) };
 }
 
 /** Extract the raw refresh token value from a Set-Cookie header. */

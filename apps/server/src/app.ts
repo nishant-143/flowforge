@@ -17,12 +17,15 @@ import type { TaskQueue } from './modules/execution/queue.js';
 import { runsRouter } from './modules/execution/runs.routes.js';
 import { RunService } from './modules/execution/runs.service.js';
 import type { Env } from './config/env.js';
+import type { EventBus } from './modules/events/event-bus.js';
+import { eventsRouter } from './modules/events/events.routes.js';
 
 export interface AppDeps {
   db: Database;
   env: Env;
   logger: Logger;
   taskQueue: TaskQueue;
+  bus: EventBus;
 }
 
 /**
@@ -30,11 +33,11 @@ export interface AppDeps {
  * without a framework). Tests call createApp() with a test database; server.ts calls it with the real one.
  * Nothing here listens on a port, so Supertest can drive the app in-process.
  */
-export function createApp({ db, env, logger, taskQueue }: AppDeps): Express {
+export function createApp({ db, env, logger, taskQueue, bus }: AppDeps): Express {
   const tokens = new TokenService(env.JWT_ACCESS_SECRET, env.ACCESS_TOKEN_TTL_SECONDS);
   const auth = new AuthService(db, tokens, env.REFRESH_TOKEN_TTL_DAYS);
   const workflowService = new WorkflowService(db);
-  const runService = new RunService(db, new Orchestrator(db, taskQueue, logger));
+  const runService = new RunService(db, new Orchestrator(db, taskQueue, bus, logger));
 
   const app = express();
   app.disable('x-powered-by');
@@ -53,6 +56,7 @@ export function createApp({ db, env, logger, taskQueue }: AppDeps): Express {
 
   app.use('/api/workflows', workflowsRouter(workflowService, tokens));
   app.use('/api', runsRouter(runService, tokens));
+  app.use('/api', eventsRouter({ db, runs: runService, bus, tokens, logger }, { catchUpIntervalMs: env.SSE_CATCHUP_INTERVAL_MS }));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

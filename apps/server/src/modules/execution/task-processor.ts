@@ -1,6 +1,6 @@
 import { TemplateError } from '@flowforge/shared';
 import type { Job } from 'bullmq';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database } from '../../db/client.js';
 import { taskRuns, workflowRuns } from '../../db/schema.js';
@@ -33,6 +33,15 @@ interface ProcessorDeps {
   heartbeatIntervalMs: number;
 }
 
+export interface TaskProcessor {
+  (job: Job<TaskJobData>): Promise<void>;
+  /**
+   * Fast-path cancellation (Pub/Sub control message): abort these tasks NOW if this process is running
+   * them. Unknown ids are ignored — the message is broadcast to every worker, most don't have the task.
+   */
+  abort(taskRunIds: readonly string[]): number;
+}
+
 /**
  * Lifecycle of one job:
  *   claim (Postgres) → build context → execute (timeout + heartbeat) → orchestrator.completeTask
@@ -40,24 +49,22 @@ interface ProcessorDeps {
  * The BullMQ job "completes" even when the TASK fails: a task failure is a business outcome recorded
  * in Postgres. Retries are scheduled by the orchestrator (state in Postgres), not by BullMQ.
  */
-export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs }: ProcessorDeps) {
-  return async function processTask(job: Job<TaskJobData>): Promise<void> {
+export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs }: ProcessorDeps): TaskProcessor {
+  /** taskRunId → controller of the execution currently running in THIS process. */
+  const inFlight = new Map<string, AbortController>();
+
+  async function processTask(job: Job<TaskJobData>): Promise<void> {
     const { taskRunId, runId } = job.data;
     const log = logger.child({ runId, taskRunId, jobId: job.id });
 
     // ── CLAIM: compare-and-set queued → running; attempt+1 becomes this execution's FENCING TOKEN ──
-    const now = new Date();
-    const [claimed] = await db
-      .update(taskRuns)
-      .set({ status: 'running', attempt: sql`${taskRuns.attempt} + 1`, startedAt: now, heartbeatAt: now, nextAttemptAt: null, workerId })
-      .where(and(eq(taskRuns.id, taskRunId), eq(taskRuns.status, 'queued')))
-      .returning();
+    // (Inside the orchestrator so the 'task.started' event is written in the same transaction.)
+    const claimed = await orchestrator.claimTask(taskRunId, workerId);
     if (!claimed) {
       log.warn('Task not in queued state; dropping duplicate/stale job');
       return;
     }
     const attempt = claimed.attempt;
-    await orchestrator.markRunStarted(runId);
 
     // ── CONTEXT ─────────────────────────────────────────────────────────────────────────────
     const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, runId));
@@ -72,6 +79,7 @@ export function createTaskProcessor({ db, orchestrator, logger, workerId, heartb
     // ── HEARTBEAT: prove we're alive, and detect if we've lost ownership ────────────────────
     // One AbortController for every reason to stop: timeout, cancellation, takeover.
     const controller = new AbortController();
+    inFlight.set(taskRunId, controller);
     const heartbeat = setInterval(() => {
       void db
         .update(taskRuns)
@@ -94,19 +102,42 @@ export function createTaskProcessor({ db, orchestrator, logger, workerId, heartb
     let result: TaskResult;
     try {
       const output = await withTimeout(controller, task.timeoutMs, (signal) =>
-        getExecutor(task.type)(task, { runId, taskKey: task.key, template, signal, logger: log }),
+        getExecutor(task.type)(task, {
+          runId,
+          taskKey: task.key,
+          template,
+          signal,
+          logger: log,
+          emitLog: (level, message) => orchestrator.appendTaskLog(runId, task.key, attempt, level, message),
+        }),
       );
       result = { ok: true, output: toJsonValue(output) };
     } catch (err) {
       result = { ok: false, error: serializeError(err) };
     } finally {
       clearInterval(heartbeat);
+      inFlight.delete(taskRunId);
     }
 
     // ── REPORT (fenced by attempt) ──────────────────────────────────────────────────────────
     const outcome = await orchestrator.completeTask(taskRunId, attempt, result);
     log.info({ taskKey: task.key, attempt, outcome, ms: Math.round(performance.now() - started) }, 'Task attempt finished');
-  };
+  }
+
+  function abort(taskRunIds: readonly string[]): number {
+    let aborted = 0;
+    for (const id of taskRunIds) {
+      const controller = inFlight.get(id);
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new TaskOwnershipLostError());
+        aborted++;
+      }
+    }
+    if (aborted > 0) logger.info({ aborted }, 'Aborted tasks on cancel signal');
+    return aborted;
+  }
+
+  return Object.assign(processTask, { abort });
 }
 
 /**

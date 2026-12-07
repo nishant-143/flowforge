@@ -3,6 +3,7 @@ import { pino } from 'pino';
 import { loadEnv } from './config/env.js';
 import { createDb } from './db/client.js';
 import { createRedis } from './lib/redis.js';
+import { RedisEventBus } from './modules/events/event-bus.js';
 import { Orchestrator } from './modules/execution/orchestrator.js';
 import { BullTaskQueue, createTaskWorker } from './modules/execution/queue.js';
 import { Reconciler } from './modules/execution/reconciler.js';
@@ -20,9 +21,15 @@ const workerId = `${hostname()}:${process.pid}`;
 const { db, pool } = createDb(env.DATABASE_URL, env.WORKER_CONCURRENCY + 2);
 const redis = createRedis(env.REDIS_URL);
 const queue = new BullTaskQueue(redis, env.TASK_QUEUE_NAME); // workers enqueue downstream tasks too
-const orchestrator = new Orchestrator(db, queue, logger);
+const bus = new RedisEventBus(redis, env.EVENTS_CHANNEL_PREFIX, logger);
+const orchestrator = new Orchestrator(db, queue, bus, logger);
 
-const worker = createTaskWorker(redis, env.TASK_QUEUE_NAME, env.WORKER_CONCURRENCY, createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS }));
+const processor = createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS });
+const worker = createTaskWorker(redis, env.TASK_QUEUE_NAME, env.WORKER_CONCURRENCY, processor);
+// Fast-path cancellation: every worker hears every cancel; only the one running the task acts on it.
+await bus.subscribeControl((msg) => {
+  if (msg.type === 'cancel') processor.abort(msg.taskRunIds);
+});
 worker.on('failed', (job, err) => logger.error({ jobId: job?.id, err }, 'Job crashed (infrastructure error)'));
 // Every worker process runs a reconciler; an advisory lock in Postgres lets only one sweep at a time.
 const reconciler = new Reconciler(db, orchestrator, queue, logger, {
@@ -44,6 +51,7 @@ const shutdown = async (signal: string) => {
   await reconciler.stop();
   await worker.close();
   await queue.close();
+  await bus.close();
   redis.disconnect();
   await pool.end();
   process.exit(0);
