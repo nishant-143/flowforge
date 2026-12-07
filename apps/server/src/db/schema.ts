@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { WorkflowDefinition } from '@flowforge/shared';
 
 /**
@@ -111,3 +111,76 @@ export const workflowVersions = pgTable(
 
 export type Workflow = typeof workflows.$inferSelect;
 export type WorkflowVersion = typeof workflowVersions.$inferSelect;
+
+/**
+ * Postgres enums: the DB itself rejects an invalid status like 'sucess', even from a buggy query.
+ * The state machines (docs/ARCHITECTURE.md §4):
+ *   run:  queued → running → succeeded | failed | cancelled
+ *   task: pending → queued → running → succeeded | failed;  pending → skipped
+ */
+export const runStatus = pgEnum('run_status', ['queued', 'running', 'succeeded', 'failed', 'cancelled']);
+export const taskStatus = pgEnum('task_status', ['pending', 'queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled']);
+
+export const TERMINAL_TASK_STATUSES = ['succeeded', 'failed', 'skipped', 'cancelled'] as const;
+
+export const workflowRuns = pgTable(
+  'workflow_runs',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    // A run is pinned to an immutable version — this is what makes later edits (and resume) safe.
+    workflowVersionId: uuid('workflow_version_id')
+      .notNull()
+      .references(() => workflowVersions.id, { onDelete: 'cascade' }),
+    // Denormalised from workflows.owner_id so authorization checks on runs need no join.
+    ownerId: uuid('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    status: runStatus('status').notNull().default('queued'),
+    trigger: text('trigger').notNull().default('manual'),
+    input: jsonb('input').notNull().default({}),
+    error: jsonb('error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [index('workflow_runs_workflow_created_idx').on(t.workflowId, t.createdAt.desc())],
+);
+
+/**
+ * One row per task per run. This table — not Redis — is the source of truth for execution state.
+ * A BullMQ job only says "go execute task_run X"; the worker re-reads everything from here.
+ */
+export const taskRuns = pgTable(
+  'task_runs',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => workflowRuns.id, { onDelete: 'cascade' }),
+    taskKey: text('task_key').notNull(),
+    taskType: text('task_type').notNull(),
+    status: taskStatus('status').notNull().default('pending'),
+    attempt: integer('attempt').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(1),
+    output: jsonb('output'),
+    error: jsonb('error'),
+    workerId: text('worker_id'),
+    queuedAt: timestamp('queued_at', { withTimezone: true }),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('task_runs_run_task_unique').on(t.runId, t.taskKey),
+    // For the phase-4 reconciler: "queued/running tasks that have been stuck too long".
+    index('task_runs_status_queued_idx').on(t.status, t.queuedAt),
+  ],
+);
+
+export type WorkflowRun = typeof workflowRuns.$inferSelect;
+export type TaskRun = typeof taskRuns.$inferSelect;
+export type RunStatus = (typeof runStatus.enumValues)[number];
+export type TaskStatus = (typeof taskStatus.enumValues)[number];

@@ -212,11 +212,13 @@ fire-and-forget.
 ## 9. Repository layout
 
 ```
-apps/api        Express REST + SSE + trigger scheduler
-apps/worker     BullMQ consumers, executors, orchestrator, reconciler
+apps/server     ONE backend codebase, TWO process types (a "modular monolith", like n8n start / n8n worker):
+                  src/api.ts     Express REST (+ SSE, triggers later)      npm run dev:api
+                  src/worker.ts  BullMQ consumer: executors + orchestrator  npm run dev:worker
+                Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
 apps/web        React + Vite frontend
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file + notes
+docs/           this file, AUTH.md (auth deep dive)
 ```
 
 ## 10. Build plan
@@ -226,7 +228,7 @@ docs/           this file + notes
 | 0 ✅ | Monorepo, Docker infra, shared schema + DAG engine with tests | Graphs, topological sort, cycle detection, schema-first design |
 | 1 ✅ | DB schema + migrations, auth (register/login/refresh/logout) | Migrations, hashing, JWT, refresh rotation, transactions |
 | 2 ✅ | Workflow CRUD + immutable versions | Ownership/authorization, JSONB, optimistic concurrency |
-| 3 | Execution engine: queue, worker, executors, orchestrator | Redis, BullMQ internals, row locking, fan-in race |
+| 3 ✅ | Execution engine: queue, worker, executors, orchestrator | Redis, BullMQ internals, row locking, fan-in race |
 | 4 | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
 | 5 | Run events + SSE | Pub/Sub, replay, horizontal scaling |
 | 6 | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |

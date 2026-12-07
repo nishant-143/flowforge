@@ -12,12 +12,17 @@ import { AuthService } from './modules/auth/auth.service.js';
 import { TokenService } from './lib/tokens.js';
 import { workflowsRouter } from './modules/workflows/workflows.routes.js';
 import { WorkflowService } from './modules/workflows/workflows.service.js';
+import { Orchestrator } from './modules/execution/orchestrator.js';
+import type { TaskQueue } from './modules/execution/queue.js';
+import { runsRouter } from './modules/execution/runs.routes.js';
+import { RunService } from './modules/execution/runs.service.js';
 import type { Env } from './config/env.js';
 
 export interface AppDeps {
   db: Database;
   env: Env;
   logger: Logger;
+  taskQueue: TaskQueue;
 }
 
 /**
@@ -25,10 +30,11 @@ export interface AppDeps {
  * without a framework). Tests call createApp() with a test database; server.ts calls it with the real one.
  * Nothing here listens on a port, so Supertest can drive the app in-process.
  */
-export function createApp({ db, env, logger }: AppDeps): Express {
+export function createApp({ db, env, logger, taskQueue }: AppDeps): Express {
   const tokens = new TokenService(env.JWT_ACCESS_SECRET, env.ACCESS_TOKEN_TTL_SECONDS);
   const auth = new AuthService(db, tokens, env.REFRESH_TOKEN_TTL_DAYS);
   const workflowService = new WorkflowService(db);
+  const runService = new RunService(db, new Orchestrator(db, taskQueue, logger));
 
   const app = express();
   app.disable('x-powered-by');
@@ -46,6 +52,7 @@ export function createApp({ db, env, logger }: AppDeps): Express {
   app.use('/api/auth', authRouter(auth, tokens, { secureCookies: env.NODE_ENV === 'production' }));
 
   app.use('/api/workflows', workflowsRouter(workflowService, tokens));
+  app.use('/api', runsRouter(runService, tokens));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

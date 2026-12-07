@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { analyzeDag, type DagError } from './dag.js';
+import { analyzeDag, getAncestors, type DagError } from './dag.js';
+import { extractTaskReferences } from './template.js';
 
 /**
  * Schema-first design: this file is THE definition of what a workflow is. The API validates request
@@ -76,7 +77,10 @@ export const WorkflowDefinitionSchema = z
   .superRefine((def, ctx) => {
     // Structural graph validation on top of per-field validation.
     const result = analyzeDag(def.tasks.map((t) => ({ id: t.key, dependsOn: t.dependsOn })));
-    if (result.ok) return;
+    if (result.ok) {
+      validateTaskReferences(def.tasks, result.value.dependencies, ctx);
+      return;
+    }
     for (const error of result.errors) {
       // Point every error at a concrete task so the editor can highlight it (for a cycle: its first member).
       const taskKey = 'taskId' in error ? error.taskId : error.code === 'CYCLE' ? error.cycle[0] : undefined;
@@ -108,4 +112,28 @@ export function describeDagError(error: DagError): string {
     case 'CYCLE':
       return `Dependency cycle: ${error.cycle.join(' → ')}`;
   }
+}
+
+/**
+ * A task may only read outputs of its ANCESTORS. Referencing a task that runs in parallel would be a
+ * race: sometimes its output exists when we render the template, sometimes not — a bug that would
+ * only show up intermittently in production. We reject it at save time instead.
+ */
+function validateTaskReferences(
+  tasks: { key: string; config: unknown }[],
+  dependencies: Map<string, string[]>,
+  ctx: z.RefinementCtx,
+): void {
+  const keys = new Set(tasks.map((t) => t.key));
+  tasks.forEach((task, index) => {
+    const ancestors = new Set(getAncestors(task.key, dependencies));
+    for (const ref of extractTaskReferences(task.config)) {
+      let message: string | undefined;
+      if (!keys.has(ref)) message = `Task "${task.key}" references unknown task "${ref}"`;
+      else if (ref === task.key) message = `Task "${task.key}" cannot reference its own output`;
+      else if (!ancestors.has(ref))
+        message = `Task "${task.key}" references "${ref}", which is not upstream of it. Add "${ref}" (or a task after it) to dependsOn.`;
+      if (message) ctx.addIssue({ code: 'custom', message, path: ['tasks', index, 'config'] });
+    }
+  });
 }

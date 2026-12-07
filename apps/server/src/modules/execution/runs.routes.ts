@@ -1,0 +1,33 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { authenticate, requireAuth } from '../../middleware/authenticate.js';
+import { validateBody } from '../../middleware/validate.js';
+import { uuidParam } from '../../lib/http.js';
+import type { TokenService } from '../../lib/tokens.js';
+import type { RunService } from './runs.service.js';
+
+const StartRunSchema = z.object({ input: z.record(z.string(), z.unknown()).default({}) });
+
+export function runsRouter(runs: RunService, tokens: TokenService): Router {
+  const router = Router();
+  const auth = authenticate(tokens); // per-route, so unknown /api/* paths still 404 rather than 401
+
+  /**
+   * 202 Accepted, not 200/201: the work has been ACCEPTED for asynchronous processing, not done.
+   * The client follows Location (or, in phase 5, the live event stream) to see progress.
+   */
+  router.post('/workflows/:id/runs', auth, validateBody(StartRunSchema), async (req, res) => {
+    const run = await runs.start(requireAuth(req).userId, uuidParam(req, 'id'), (req.body as z.infer<typeof StartRunSchema>).input);
+    res.status(202).location(`/api/runs/${run.id}`).json({ run });
+  });
+
+  router.get('/workflows/:id/runs', auth, async (req, res) => {
+    res.json({ runs: await runs.listForWorkflow(requireAuth(req).userId, uuidParam(req, 'id')) });
+  });
+
+  router.get('/runs/:runId', auth, async (req, res) => {
+    res.json(await runs.get(requireAuth(req).userId, uuidParam(req, 'runId')));
+  });
+
+  return router;
+}

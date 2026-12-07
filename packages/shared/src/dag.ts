@@ -149,15 +149,24 @@ function findCycle(candidates: Set<string>, dependencies: Map<string, string[]>)
  * diamond-shaped graphs.
  */
 export function getDescendants(id: string, dependents: Map<string, readonly string[]>): string[] {
+  return reachable(id, dependents);
+}
+
+/** All transitive dependencies of `id` — the tasks guaranteed to have succeeded before `id` starts. */
+export function getAncestors(id: string, dependencies: Map<string, readonly string[]>): string[] {
+  return reachable(id, dependencies);
+}
+
+function reachable(id: string, adjacency: Map<string, readonly string[]>): string[] {
   const result: string[] = [];
   const visited = new Set<string>([id]);
-  const queue = [...(dependents.get(id) ?? [])];
+  const queue = [...(adjacency.get(id) ?? [])];
   while (queue.length > 0) {
     const next = queue.shift()!;
     if (visited.has(next)) continue;
     visited.add(next);
     result.push(next);
-    queue.push(...(dependents.get(next) ?? []));
+    queue.push(...(adjacency.get(next) ?? []));
   }
   return result;
 }
