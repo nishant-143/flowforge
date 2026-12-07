@@ -1,0 +1,48 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express, { type Express } from 'express';
+import helmet from 'helmet';
+import { pinoHttp } from 'pino-http';
+import type { Logger } from 'pino';
+import { sql } from 'drizzle-orm';
+import type { Database } from './db/client.js';
+import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { authRouter } from './modules/auth/auth.routes.js';
+import { AuthService } from './modules/auth/auth.service.js';
+import { TokenService } from './lib/tokens.js';
+import type { Env } from './config/env.js';
+
+export interface AppDeps {
+  db: Database;
+  env: Env;
+  logger: Logger;
+}
+
+/**
+ * Composition root: the one place objects are constructed and wired together ("dependency injection"
+ * without a framework). Tests call createApp() with a test database; server.ts calls it with the real one.
+ * Nothing here listens on a port, so Supertest can drive the app in-process.
+ */
+export function createApp({ db, env, logger }: AppDeps): Express {
+  const tokens = new TokenService(env.JWT_ACCESS_SECRET, env.ACCESS_TOKEN_TTL_SECONDS);
+  const auth = new AuthService(db, tokens, env.REFRESH_TOKEN_TTL_DAYS);
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(helmet());
+  app.use(cors({ origin: env.CORS_ORIGIN.split(','), credentials: true }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
+  app.use(pinoHttp({ logger, autoLogging: env.NODE_ENV !== 'test' }));
+
+  app.get('/health', async (_req, res) => {
+    await db.execute(sql`select 1`);
+    res.json({ status: 'ok' });
+  });
+
+  app.use('/api/auth', authRouter(auth, tokens, { secureCookies: env.NODE_ENV === 'production' }));
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}
