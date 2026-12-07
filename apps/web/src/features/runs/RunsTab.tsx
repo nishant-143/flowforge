@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { listRuns } from '../../api/endpoints';
+import { TRIGGER_WORDS } from '../../api/types';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { Lamp, STATE_WORDS } from '../../components/Lamp';
 import { dateTime, duration } from '../../lib/format';
@@ -44,7 +45,7 @@ export function RunsTab({ workflowId }: { workflowId: string }) {
                 {r.resumeCount > 0 && <span className="muted"> after {r.resumeCount} resume{r.resumeCount > 1 ? 's' : ''}</span>}
               </td>
               <td className="muted">{r.startedAt ? duration(r.startedAt, r.finishedAt) : ''}</td>
-              <td className="muted">{r.trigger === 'manual' ? 'Manual' : r.trigger}</td>
+              <td className="muted">{TRIGGER_WORDS[r.trigger] ?? r.trigger}</td>
             </tr>
           ))}
         </tbody>

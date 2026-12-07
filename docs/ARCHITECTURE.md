@@ -58,12 +58,13 @@ flowchart LR
   subgraph API["API process (stateless, N instances)"]
     REST[REST routes]
     SSE[SSE endpoint]
-    SCHED[Cron trigger scheduler]
+    HOOK[Webhook receiver<br/>HMAC-verified]
   end
   subgraph Worker["Worker process (N instances)"]
     EXEC[Task executors<br/>http / transform / log]
     ORCH[Orchestrator<br/>completion + fan-out]
     REC[Reconciler sweeper]
+    SCHED[Cron scheduler<br/>SKIP LOCKED]
   end
   PG[(PostgreSQL<br/>source of truth)]
   R[(Redis<br/>queue + pub/sub)]
@@ -79,6 +80,8 @@ flowchart LR
   R -- SUBSCRIBE --> SSE
   REC -- find stuck work --> PG
   REC -- re-enqueue --> R
+  SCHED -- due schedules → runs --> PG
+  HOOK -- create run (idempotent) --> PG
 ```
 
 **The golden rule: Postgres is the truth, Redis is the transport.**
@@ -98,9 +101,9 @@ workflows(id, owner_id, name, description, revision, current_version, archived_a
 workflow_versions(id, workflow_id, version, definition JSONB, created_by, created_at)
    UNIQUE(workflow_id, version)  -- immutable, never updated 
 
-workflow_runs(id, workflow_id, workflow_version_id, status, trigger, input JSONB,
-              idempotency_key, resume_count, error, created_at, started_at, finished_at)
-   UNIQUE(workflow_id, idempotency_key)
+workflow_runs(id, workflow_id, workflow_version_id, status, trigger, trigger_id, input JSONB,
+              idempotency_key, request_hash, resume_count, event_seq, error, created_at, started_at, finished_at)
+   UNIQUE(workflow_id, idempotency_key)  -- "api:…", "webhook:…", "schedule:<trigger>:<time>" (phase 7)
 task_runs(id, run_id, task_key, status, attempt, max_attempts, output JSONB, error JSONB,
           worker_id, heartbeat_at, queued_at, started_at, finished_at)
    UNIQUE(run_id, task_key)
@@ -109,8 +112,11 @@ task_attempts(id, task_run_id, attempt, status, error, worker_id, started_at, fi
 run_events(id BIGSERIAL, run_id, seq, type, task_key, data JSONB, created_at)
    UNIQUE(run_id, seq)  -- per-run contiguous seq = SSE id / replay cursor; allocated from workflow_runs.event_seq (phase 5)
 
-credentials(id, owner_id, name, type, ciphertext, iv, auth_tag, created_at)
-triggers(id, workflow_id, type 'webhook'|'cron', config JSONB, secret_hash, enabled)
+credentials(id, owner_id, name, type 'bearer'|'header'|'basic', hint, secret_sealed, last_used_at, …)
+   UNIQUE(owner_id, name)   -- secret_sealed = "v1.<keyId>.<iv>.<ciphertext>.<tag>", AES-256-GCM, AAD = id + owner
+workflow_triggers(id, workflow_id, owner_id, type 'webhook'|'schedule', enabled,
+                  secret_sealed, cron, timezone, next_run_at, last_fired_at, last_error, …)
+   UNIQUE(workflow_id, type);  partial INDEX (next_run_at) WHERE enabled AND type = 'schedule'  (phase 7)
 ```
 
 **Why immutable versions?** A run executes a *specific* graph. If the user edits the workflow while a
@@ -209,19 +215,22 @@ the fallback). Details: `docs/REALTIME.md`.
 - Zod validation on every request body; parameterised SQL only.
 - **SSRF protection** in the HTTP task: resolve DNS and block private/loopback/link-local ranges
   (e.g. `169.254.169.254` cloud metadata), cap response size and time.
-- Credentials encrypted with AES-256-GCM using a key from env; decrypted only in the worker.
+- Credentials encrypted with AES-256-GCM (AAD binds each ciphertext to its row); write-only API; decrypted
+  only in the worker, for the run's owner; echoed secrets redacted from outputs; no redirects with a credential.
+- Webhooks: HMAC-SHA256 over the raw body + timestamp (5-minute window), constant-time compare,
+  replays deduplicated by signature / Idempotency-Key. See TRIGGERS_AND_CREDENTIALS.md.
 - Rate limiting on auth and webhook endpoints; helmet; CORS allow-list.
 
 ## 9. Repository layout
 
 ```
 apps/server     ONE backend codebase, TWO process types (a "modular monolith", like n8n start / n8n worker):
-                  src/api.ts     Express REST (+ SSE, triggers later)      npm run dev:api
-                  src/worker.ts  BullMQ consumer: executors + orchestrator  npm run dev:worker
+                  src/api.ts     Express REST + SSE + webhook receiver               npm run dev:api
+                  src/worker.ts  BullMQ consumer: executors, orchestrator, reconciler, scheduler  npm run dev:worker
                 Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
 apps/web        React + Vite frontend (npm run dev → :5173, proxies /api to :4000); e2e/smoke.ts drives real Chrome
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), FRONTEND.md (phase 6), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
+docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), FRONTEND.md (phase 6), TRIGGERS_AND_CREDENTIALS.md (phase 7), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
 ```
 
 ## 10. Build plan
@@ -235,5 +244,5 @@ docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2
 | 4 ✅ | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
 | 5 ✅ | Run events + SSE | Pub/Sub, replay, horizontal scaling |
 | 6 ✅ | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |
-| 7 | Triggers (webhook, cron) + credentials | HMAC/secret URLs, distributed cron, encryption |
+| 7 ✅ | Triggers (webhook, cron) + credentials | HMAC/secret URLs, distributed cron, encryption |
 | 8 | Hardening: SSRF, rate limits, chaos tests, load test | Failure injection, observability |

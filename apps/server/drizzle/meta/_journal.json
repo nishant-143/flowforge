@@ -36,6 +36,13 @@
       "when": 1796674541079,
       "tag": "0004_run_events",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796679844632,
+      "tag": "0005_triggers_credentials",
+      "breakpoints": true
     }
   ]
 }

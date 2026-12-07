@@ -4,6 +4,7 @@ import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { Database } from '../../db/client.js';
 import { workflowRuns, workflows, workflowVersions, type RunStatus, type Workflow } from '../../db/schema.js';
 import { badRequest, notFound, preconditionFailed } from '../../lib/errors.js';
+import type { CredentialService } from '../credentials/credentials.service.js';
 import type { CreateWorkflowInput, ListWorkflowsQuery, UpdateWorkflowInput } from './workflows.schemas.js';
 
 /** A transaction handle has the same query API as the db; this lets helpers run inside either. */
@@ -56,7 +57,10 @@ const toSummary = (w: Workflow): WorkflowSummary => ({
  * second user.
  */
 export class WorkflowService {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly credentials: CredentialService,
+  ) {}
 
   async create(ownerId: string, input: CreateWorkflowInput): Promise<WorkflowDetail> {
     // Two inserts that must succeed or fail together → one transaction.
@@ -66,6 +70,8 @@ export class WorkflowService {
         .values({ ownerId, name: input.name, description: input.description, currentVersion: input.definition ? 1 : 0 })
         .returning();
       if (input.definition) {
+        // Same check as saveDefinition: a definition can reference only the creator's own credentials.
+        await this.credentials.assertUsable(tx, ownerId, input.definition);
         await tx.insert(workflowVersions).values({ workflowId: workflow!.id, version: 1, definition: input.definition, createdBy: ownerId });
       }
       return { ...toSummary(workflow!), definition: input.definition ?? null };
@@ -155,6 +161,8 @@ export class WorkflowService {
       const workflow = await this.bumpRevision(tx, ownerId, id, expectedRevision, {
         currentVersion: sql`${workflows.currentVersion} + 1`,
       });
+      // Every referenced credential must exist and be ours; FOR SHARE also stops it being deleted mid-save.
+      await this.credentials.assertUsable(tx, ownerId, definition);
       // We hold the row lock on `workflows` (taken by the UPDATE inside bumpRevision) until COMMIT,
       // so no other transaction can be computing the same version number concurrently.
       await tx.insert(workflowVersions).values({ workflowId: id, version: workflow.currentVersion, definition, createdBy: ownerId });

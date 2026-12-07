@@ -6,7 +6,7 @@
  * It exercises the paths unit tests can't: real cookies through the Vite proxy, real SSE through a
  * real proxy, React Flow in a real layout engine, and the whole run lifecycle with live updates.
  */
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { chromium, type Page } from 'playwright-core';
@@ -17,6 +17,7 @@ mkdirSync(shots, { recursive: true });
 
 // ── A small fake "outside world" for the workflow to call ──────────────────────────────────────
 const flakyHits = new Map<string, number>();
+let lastPaymentAuth: string | undefined;
 let shippingDown = true;
 const fake = createServer(async (req, res) => {
   const url = new URL(req.url!, 'http://x');
@@ -26,6 +27,7 @@ const fake = createServer(async (req, res) => {
   if (url.pathname === '/inventory') return setTimeout(() => json(200, { inStock: true }), Number(url.searchParams.get('ms') ?? 2500));
   if (url.pathname === '/payments') {
     const key = url.searchParams.get('key')!;
+    lastPaymentAuth = req.headers.authorization;
     flakyHits.set(key, (flakyHits.get(key) ?? 0) + 1);
     return flakyHits.get(key) === 1 ? json(503, { error: 'Payment provider busy' }) : json(200, { charged: true, amount: 24.5 });
   }
@@ -199,6 +201,79 @@ try {
   await page.goto(`${WEB}/workflows`);
   await page.getByRole('link', { name: 'Order fulfilment' }).waitFor();
   await shot(page, 'workflows-list');
+
+  // ── Credentials: write-only secrets ────────────────────────────────────────────────────────
+  const PAY_TOKEN = `sk_test_${randomUUID().replaceAll('-', '')}`;
+  await page.getByRole('link', { name: 'Credentials' }).click();
+  await page.getByText('No credentials yet').waitFor();
+  await page.getByRole('button', { name: 'New credential' }).click();
+  await page.getByRole('button', { name: 'Save credential' }).click();
+  await page.getByText('Give the credential a name').waitFor();
+  check(true, 'the credential form validates with the shared schema before sending');
+  await page.getByLabel('Name', { exact: true }).fill('Payments key');
+  await page.getByLabel('Token', { exact: true }).fill(PAY_TOKEN);
+  await page.getByRole('button', { name: 'Save credential' }).click();
+  await page.getByRole('cell', { name: 'Payments key', exact: true }).waitFor();
+  check(!(await page.content()).includes(PAY_TOKEN), 'the saved credential is listed by name and hint; the secret is nowhere on the page');
+  await shot(page, 'credentials');
+  await page.getByRole('button', { name: 'Replace Payments key' }).click();
+  await page.waitForTimeout(150);
+  await shot(page, 'credential-replace');
+  await page.keyboard.press('Escape');
+
+  // ── Use it in a task ───────────────────────────────────────────────────────────────────────
+  await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+  await page.getByRole('link', { name: 'Order fulfilment' }).click();
+  await page.locator('.react-flow__node', { hasText: 'Charge card' }).click();
+  await page.getByLabel('Credential', { exact: true }).selectOption({ label: 'Payments key' });
+  await page.getByText('Adds Authorization: Bearer').waitFor();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Saved as version 3').waitFor();
+  check(true, 'choosing a credential on an HTTP task and saving creates version 3');
+
+  // ── Triggers: schedule ─────────────────────────────────────────────────────────────────────
+  await page.getByRole('link', { name: 'Triggers' }).click();
+  await page.getByLabel('When', { exact: true }).fill('0 25 * * *');
+  await page.locator('.field__error', { hasText: 'hour' }).waitFor();
+  check(await page.getByRole('button', { name: 'Turn on schedule' }).isDisabled(), 'an impossible cron is explained, and the schedule cannot be saved');
+  await page.getByRole('button', { name: 'Weekdays at 09:00' }).click();
+  check((await page.locator('.trigger__times li').count()) === 3, 'the schedule previews its next three runs in the chosen time zone');
+  await page.getByRole('button', { name: 'Turn on schedule' }).click();
+  await page.getByText('Active. Next run').waitFor();
+  check(true, 'turning the schedule on shows when it runs next');
+
+  // ── Triggers: webhook ──────────────────────────────────────────────────────────────────────
+  await page.getByRole('button', { name: 'Create webhook' }).click();
+  await page.getByText('Copy the signing secret now').waitFor();
+  const hookUrl = await page.locator('.copy-field__value').first().innerText();
+  const secret = await page.locator('.secret-reveal .copy-field__value').innerText();
+  check(secret.startsWith('whsec_') && hookUrl.includes('/api/hooks/'), 'creating a webhook shows its URL and, once, its signing secret');
+  await page.locator('.trigger__help summary').click();
+  await shot(page, 'triggers');
+
+  const body = JSON.stringify({ orderId: 'B2001' });
+  const t = Math.floor(Date.now() / 1000);
+  const deliver = (sig: string) =>
+    fetch(hookUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'flowforge-signature': sig, 'idempotency-key': 'order-B2001' }, body });
+  const goodSig = `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;
+  const forged = await deliver(`t=${t},v1=${createHmac('sha256', 'whsec_guess').update(`${t}.${body}`).digest('hex')}`);
+  check(forged.status === 401, 'a request signed with the wrong secret is refused (401)');
+  const first = await deliver(goodSig);
+  const retry = await deliver(goodSig);
+  const firstRun = ((await first.json()) as { runId: string }).runId;
+  check(first.status === 202 && retry.status === 200 && ((await retry.json()) as { runId: string }).runId === firstRun, 'a signed delivery starts a run; its retry returns the same run');
+
+  await page.reload();
+  await page.getByText('Active. Signed requests').waitFor();
+  check(!(await page.content()).includes(secret), 'after a reload the secret is gone for good (GET never returns it)');
+
+  await page.goto(`${WEB}/runs/${firstRun}`);
+  await page.locator('h1', { hasText: 'Succeeded' }).waitFor({ timeout: 15_000 });
+  check((await page.locator('.run__facts').innerText()).includes('Webhook'), 'the run page says the run was started by the webhook');
+  check(lastPaymentAuth === `Bearer ${PAY_TOKEN}`, 'the payment request carried the credential as a bearer token');
+  await page.locator('.react-flow__node', { hasText: 'Fetch order' }).click();
+  await page.getByText('"B2001"').first().waitFor();
+  await shot(page, 'run-webhook');
 
   // ── Mobile ─────────────────────────────────────────────────────────────────────────────────
   await page.setViewportSize({ width: 390, height: 844 });

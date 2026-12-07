@@ -22,6 +22,8 @@ export const unauthorized = (message = 'Authentication required', code = 'UNAUTH
 export const forbidden = (message = 'Forbidden') => new AppError(403, 'FORBIDDEN', message);
 export const notFound = (message = 'Not found') => new AppError(404, 'NOT_FOUND', message);
 export const conflict = (code: string, message: string) => new AppError(409, code, message);
+/** 422: the request is well-formed but can't be processed as asked (e.g. a reused idempotency key). */
+export const unprocessable = (code: string, message: string, details?: unknown) => new AppError(422, code, message, details);
 
 /** Postgres error code for unique_violation. Full list: https://www.postgresql.org/docs/current/errcodes-appendix.html */
 export const PG_UNIQUE_VIOLATION = '23505';

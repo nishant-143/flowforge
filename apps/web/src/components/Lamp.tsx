@@ -13,12 +13,12 @@ export const STATE_WORDS: Record<LampState | RunStatus, string> = {
 };
 
 /** Colour is never the only signal: the lamp carries an accessible name, and callers show words too. */
-export function Lamp({ state, size }: { state: LampState | RunStatus; size?: number }) {
+export function Lamp({ state, size, label }: { state: LampState | RunStatus; size?: number; label?: string }) {
   return (
     <span
       className={`lamp lamp--${state}`}
       role="img"
-      aria-label={STATE_WORDS[state]}
+      aria-label={label ?? STATE_WORDS[state]}
       style={size ? ({ '--lamp-size': `${size}px` } as React.CSSProperties) : undefined}
     />
   );

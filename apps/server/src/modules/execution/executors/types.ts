@@ -1,4 +1,4 @@
-import type { TaskDefinition, TemplateContext } from '@flowforge/shared';
+import type { CredentialSecret, TaskDefinition, TemplateContext } from '@flowforge/shared';
 import type { Logger } from 'pino';
 
 export interface ExecutorContext {
@@ -11,6 +11,8 @@ export interface ExecutorContext {
   logger: Logger;
   /** Records a user-visible log line as a 'task.log' run event (streamed live to the UI). */
   emitLog: (level: string, message: string) => Promise<void>;
+  /** Decrypted credential of the run's owner. Rejects with a non-retryable TaskError if it is gone. */
+  getCredential: (id: string) => Promise<CredentialSecret>;
 }
 
 /** Strategy pattern: one function per task type, selected by `task.type`. */

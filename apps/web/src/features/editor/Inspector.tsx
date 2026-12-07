@@ -1,5 +1,7 @@
+import { Field } from '../../components/Field';
+import { CredentialField } from './CredentialField';
 import { getAncestors } from '@flowforge/shared';
-import { useId, useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useEditor } from './editor-store';
 import type { TaskDraft, Validation } from './graph';
@@ -218,7 +220,8 @@ function HttpFields({ config, onChange }: { config: HttpConfig; onChange: (patch
           {(id) => <input id={id} className="input input--code" spellCheck={false} value={config.url} onChange={(e) => onChange({ url: e.target.value })} />}
         </Field>
       </div>
-      <Field label="Headers" hint="One per line, as Name: value.">
+      <CredentialField value={config.credentialId} onChange={(credentialId) => onChange({ credentialId })} />
+      <Field label="Headers" hint="One per line, as Name: value. Put secrets in a credential instead: headers are saved as plain text.">
         {(id) => <textarea id={id} className="input input--code" rows={2} spellCheck={false} value={headersText} onChange={(e) => onHeaders(e.target.value)} />}
       </Field>
       {hasBody && (
@@ -231,17 +234,3 @@ function HttpFields({ config, onChange }: { config: HttpConfig; onChange: (patch
     </>
   );
 }
-
-function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string | null; children: (id: string) => ReactNode }) {
-  const id = useId();
-  return (
-    <div className="field">
-      <label className="field__label" htmlFor={id}>
-        {label}
-      </label>
-      {children(id)}
-      {error ? <span className="field__error">{error}</span> : hint && <span className="field__hint">{hint}</span>}
-    </div>
-  );
-}
-

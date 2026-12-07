@@ -5,6 +5,7 @@ import { RequireAuth } from './features/auth/RequireAuth';
 import { WorkflowPage } from './features/editor/WorkflowPage';
 import { RunPage } from './features/runs/RunPage';
 import { WorkflowsPage } from './features/workflows/WorkflowsPage';
+import { CredentialsPage } from './features/credentials/CredentialsPage';
 
 export const router = createBrowserRouter([
   { path: '/sign-in', element: <AuthPage mode="sign-in" /> },
@@ -19,6 +20,8 @@ export const router = createBrowserRouter([
           { path: '/workflows', element: <WorkflowsPage /> },
           { path: '/workflows/:workflowId', element: <WorkflowPage /> },
           { path: '/workflows/:workflowId/runs', element: <WorkflowPage tab="runs" /> },
+          { path: '/workflows/:workflowId/triggers', element: <WorkflowPage tab="triggers" /> },
+          { path: '/credentials', element: <CredentialsPage /> },
           { path: '/runs/:runId', element: <RunPage /> },
         ],
       },

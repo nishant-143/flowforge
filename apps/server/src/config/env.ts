@@ -29,6 +29,22 @@ const EnvSchema = z.object({
   SSE_CATCHUP_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
   /** Prefix for Redis Pub/Sub channels (lets several environments/test files share one Redis). */
   EVENTS_CHANNEL_PREFIX: z.string().min(1).default('flowforge'),
+  /**
+   * 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts credentials and webhook secrets at rest.
+   * Required: starting without it would mean either refusing every credential or storing them in plain text.
+   */
+  CREDENTIALS_ENCRYPTION_KEY: z
+    .string()
+    .refine((k) => Buffer.from(k, 'base64').length === 32, 'must be 32 bytes, base64-encoded (openssl rand -base64 32)'),
+  /** Comma-separated old keys, kept only to DECRYPT values sealed before a key rotation. */
+  CREDENTIALS_PREVIOUS_KEYS: z
+    .string()
+    .default('')
+    .transform((s) => s.split(',').map((k) => k.trim()).filter(Boolean)),
+  /** How often each worker checks for due schedules. Cron has minute precision, so a few seconds is plenty. */
+  SCHEDULER_INTERVAL_MS: z.coerce.number().int().positive().default(5_000),
+  /** Webhook signatures older (or newer) than this are rejected — limits how long a captured request can be replayed. */
+  WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

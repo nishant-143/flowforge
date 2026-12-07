@@ -14,6 +14,13 @@ import { BullTaskQueue, createTaskWorker } from '../src/modules/execution/queue.
 import { Reconciler } from '../src/modules/execution/reconciler.js';
 import { createTaskProcessor } from '../src/modules/execution/task-processor.js';
 import { TEST_DATABASE_URL } from './global-setup.js';
+import { isPgError } from '../src/lib/errors.js';
+import { SecretBox } from '../src/lib/secret-box.js';
+import { CredentialService } from '../src/modules/credentials/credentials.service.js';
+import { Scheduler } from '../src/modules/triggers/scheduler.js';
+
+/** Fixed, test-only key (32 zero-ish bytes would also do; a real deployment uses `openssl rand -base64 32`). */
+export const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
 
 /** One app + pool per test file; tables wiped before each test so tests can't leak state into each other. */
 export function setupTestApp(envOverrides: Record<string, string> = {}) {
@@ -22,6 +29,7 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     DATABASE_URL: TEST_DATABASE_URL,
     JWT_ACCESS_SECRET: 'test-secret-that-is-at-least-32-characters',
     LOG_LEVEL: 'silent',
+    CREDENTIALS_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
     // Fast reliability timings so tests observe heartbeats/reconciliation in ~1 s, not minutes.
     HEARTBEAT_INTERVAL_MS: '100',
     STALE_TASK_AFTER_MS: '1000',
@@ -40,6 +48,8 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
   const bus = new RedisEventBus(redis, env.EVENTS_CHANNEL_PREFIX, logger);
   const orchestrator = new Orchestrator(db, taskQueue, bus, logger);
   const app = createApp({ db, env, logger, taskQueue, bus });
+  const box = SecretBox.fromBase64(env.CREDENTIALS_ENCRYPTION_KEY, env.CREDENTIALS_PREVIOUS_KEYS);
+  const credentials = new CredentialService(db, box);
   const workers: Worker[] = [];
 
   /** Starts an in-process worker — the same code `src/worker.ts` runs, minus process plumbing. */
@@ -50,6 +60,7 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
       logger,
       workerId: opts.workerId ?? 'test-worker',
       heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS,
+      credentials,
     });
     const worker = createTaskWorker(redis, queueName, opts.concurrency ?? 10, processor);
     if (opts.listenForCancel !== false) {
@@ -72,8 +83,25 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     return r;
   }
 
+  /** A scheduler with a controllable clock. Tests call tick() directly instead of start(). */
+  function createScheduler(now: () => Date, batchSize?: number): Scheduler {
+    return new Scheduler(db, orchestrator, logger, { intervalMs: 60_000, now, batchSize });
+  }
+
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE users, refresh_tokens, workflows, workflow_versions, workflow_runs, task_runs, task_attempts, run_events CASCADE`);
+    // TRUNCATE takes exclusive locks table by table. If a worker is still finishing a run from the previous
+    // test, its transaction (run row → task rows) and TRUNCATE can lock in opposite orders: a deadlock, and
+    // Postgres aborts one side (40P01). That's a property of the test setup, not of the product: retry.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await db.execute(
+          sql`TRUNCATE users, refresh_tokens, workflows, workflow_versions, workflow_runs, task_runs, task_attempts, run_events, credentials, workflow_triggers CASCADE`,
+        );
+        break;
+      } catch (err) {
+        if (attempt >= 5 || !isPgError(err, '40P01')) throw err;
+      }
+    }
   });
   afterAll(async () => {
     await Promise.all(reconcilers.map((r) => r.stop()));
@@ -85,7 +113,7 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     await pool.end();
   });
 
-  return { app, db, env, bus, logger, taskQueue, orchestrator, startWorker, createReconciler, queueName, request: () => supertest(app) };
+  return { app, db, env, bus, box, logger, taskQueue, orchestrator, credentials, startWorker, createReconciler, createScheduler, queueName, request: () => supertest(app) };
 }
 
 /** Extract the raw refresh token value from a Set-Cookie header. */

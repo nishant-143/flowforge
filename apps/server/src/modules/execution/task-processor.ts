@@ -1,4 +1,4 @@
-import { TemplateError } from '@flowforge/shared';
+import { TemplateError, type CredentialSecret } from '@flowforge/shared';
 import type { Job } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
@@ -7,6 +7,7 @@ import { taskRuns, workflowRuns } from '../../db/schema.js';
 import { getExecutor, TaskError } from './executors/index.js';
 import type { Orchestrator, TaskError as SerializedError, TaskResult } from './orchestrator.js';
 import type { TaskJobData } from './queue.js';
+import { CredentialUnavailableError } from '../credentials/credentials.service.js';
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
 
@@ -31,6 +32,8 @@ interface ProcessorDeps {
   logger: Logger;
   workerId: string;
   heartbeatIntervalMs: number;
+  /** Decrypts a credential for a run's owner. (CredentialService in production; a fake in some tests.) */
+  credentials: { resolve(ownerId: string, id: string): Promise<CredentialSecret> };
 }
 
 export interface TaskProcessor {
@@ -49,7 +52,7 @@ export interface TaskProcessor {
  * The BullMQ job "completes" even when the TASK fails: a task failure is a business outcome recorded
  * in Postgres. Retries are scheduled by the orchestrator (state in Postgres), not by BullMQ.
  */
-export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs }: ProcessorDeps): TaskProcessor {
+export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs, credentials }: ProcessorDeps): TaskProcessor {
   /** taskRunId → controller of the execution currently running in THIS process. */
   const inFlight = new Map<string, AbortController>();
 
@@ -109,6 +112,11 @@ export function createTaskProcessor({ db, orchestrator, logger, workerId, heartb
           signal,
           logger: log,
           emitLog: (level, message) => orchestrator.appendTaskLog(runId, task.key, attempt, level, message),
+          // Always the RUN's owner: a task can only ever use its own owner's credentials.
+          getCredential: (id) =>
+            credentials.resolve(run!.ownerId, id).catch((err: unknown) => {
+              throw err instanceof CredentialUnavailableError ? new TaskError(err.message, { credentialId: id }, false) : err;
+            }),
         }),
       );
       result = { ok: true, output: toJsonValue(output) };

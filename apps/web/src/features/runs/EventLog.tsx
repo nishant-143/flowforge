@@ -8,8 +8,11 @@ export function describeEvent(e: RunEvent): string {
   const attempt = e.data.attempt as number | undefined;
   const nth = attempt && attempt > 1 ? `, attempt ${attempt}` : '';
   switch (e.type) {
-    case 'run.created':
-      return `Run created with ${e.data.taskCount} tasks`;
+    case 'run.created': {
+      const by = { webhook: ' by a webhook', schedule: ' by the schedule' }[e.data.trigger as string] ?? '';
+      const agent = e.data.request?.headers?.['user-agent'];
+      return `Run created${by} with ${e.data.taskCount} tasks${agent ? ` (sent by ${agent})` : ''}`;
+    }
     case 'run.started':
       return 'Run started';
     case 'run.succeeded':

@@ -23,6 +23,9 @@ export function AppShell() {
         <NavLink to="/workflows" className="rail__link">
           Workflows
         </NavLink>
+        <NavLink to="/credentials" className="rail__link">
+          Credentials
+        </NavLink>
         <div className="rail__spacer" />
         <div className="rail__user" title={user?.email}>
           {initials(user?.name)}

@@ -5,15 +5,17 @@ import { Link, NavLink, useBlocker, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client';
 import { getWorkflow, renameWorkflow, saveDefinition, startRun } from '../../api/endpoints';
 import type { WorkflowDetail } from '../../api/types';
+import { ConfirmDialog, Dialog } from '../../components/Dialog';
 import { ErrorNotice, errorMessage } from '../../components/ErrorNotice';
 import { RunsTab } from '../runs/RunsTab';
+import { TriggersTab } from '../triggers/TriggersTab';
 import { snapshotOf, useEditor } from './editor-store';
 import { EditorCanvas } from './EditorCanvas';
 import { graphToDefinition } from './graph';
 import { Inspector } from './Inspector';
 import { isDirtyNow, useIsDirty, useValidation } from './use-editor-derived';
 
-export function WorkflowPage({ tab = 'diagram' }: { tab?: 'diagram' | 'runs' }) {
+export function WorkflowPage({ tab = 'diagram' }: { tab?: 'diagram' | 'runs' | 'triggers' }) {
   const workflowId = useParams().workflowId!;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -61,9 +63,9 @@ export function WorkflowPage({ tab = 'diagram' }: { tab?: 'diagram' | 'runs' }) 
   }
 
   const run = useMutation({
-    mutationFn: async (input: Record<string, unknown>) => {
+    mutationFn: async ({ input, key }: { input: Record<string, unknown>; key: string }) => {
       if (isDirtyNow()) await save.mutateAsync({});
-      return startRun(workflowId, input);
+      return startRun(workflowId, input, key);
     },
     onSuccess: (r) => {
       void queryClient.invalidateQueries({ queryKey: ['runs', workflowId] });
@@ -112,6 +114,9 @@ export function WorkflowPage({ tab = 'diagram' }: { tab?: 'diagram' | 'runs' }) 
           <NavLink to={`/workflows/${workflowId}/runs`} className="workflow__tab">
             Runs
           </NavLink>
+          <NavLink to={`/workflows/${workflowId}/triggers`} className="workflow__tab">
+            Triggers
+          </NavLink>
         </nav>
         <div className="workflow__actions">
           <button className="button" onClick={() => save.mutate({})} disabled={!dirty || !validation.ok || save.isPending}>
@@ -144,10 +149,10 @@ export function WorkflowPage({ tab = 'diagram' }: { tab?: 'diagram' | 'runs' }) 
           <Inspector validation={validation} />
         </div>
       ) : (
-        <RunsTab workflowId={workflowId} />
+        <div className="workflow__scroll">{tab === 'runs' ? <RunsTab workflowId={workflowId} /> : <TriggersTab workflowId={workflowId} />}</div>
       )}
 
-      {runOpen && <RunDialog pending={run.isPending} error={run.error} dirty={dirty} onClose={() => (setRunOpen(false), run.reset())} onRun={(input) => run.mutate(input)} />}
+      {runOpen && <RunDialog pending={run.isPending} error={run.error} dirty={dirty} onClose={() => (setRunOpen(false), run.reset())} onRun={(input, key) => run.mutate({ input, key })} />}
 
       {blocker.state === 'blocked' && (
         <ConfirmDialog
@@ -205,24 +210,11 @@ function WorkflowName({ workflow, onRenamed }: { workflow: WorkflowDetail; onRen
   );
 }
 
-/** Native <dialog>: focus trapping, Escape to close and the backdrop come from the browser. */
-function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-  return (
-    <dialog ref={ref} className="dialog" onClose={onClose} aria-labelledby="dialog-title">
-      <h2 id="dialog-title" className="heading dialog__title">
-        {title}
-      </h2>
-      {children}
-    </dialog>
-  );
-}
-
-function RunDialog({ pending, error, dirty, onClose, onRun }: { pending: boolean; error: unknown; dirty: boolean; onClose: () => void; onRun: (input: Record<string, unknown>) => void }) {
+function RunDialog({ pending, error, dirty, onClose, onRun }: { pending: boolean; error: unknown; dirty: boolean; onClose: () => void; onRun: (input: Record<string, unknown>, key: string) => void }) {
   const [text, setText] = useState('{\n  \n}');
+  // One Idempotency-Key per intended run: pressing Start twice, or retrying after a lost response, can't
+  // start two runs. Editing the input makes it a different run, so it gets a new key.
+  const [key, setKey] = useState(() => crypto.randomUUID());
   const [parseError, setParseError] = useState<string | null>(null);
 
   function submit(e: React.FormEvent) {
@@ -231,7 +223,7 @@ function RunDialog({ pending, error, dirty, onClose, onRun }: { pending: boolean
       const value = JSON.parse(text.trim() || '{}') as unknown;
       if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error();
       setParseError(null);
-      onRun(value as Record<string, unknown>);
+      onRun(value as Record<string, unknown>, key);
     } catch {
       setParseError('Input must be a JSON object, for example { "orderId": 42 }.');
     }
@@ -244,7 +236,7 @@ function RunDialog({ pending, error, dirty, onClose, onRun }: { pending: boolean
           <label className="field__label" htmlFor="run-input">
             Input
           </label>
-          <textarea id="run-input" className="input input--code" rows={6} value={text} onChange={(e) => setText(e.target.value)} aria-invalid={parseError ? true : undefined} />
+          <textarea id="run-input" className="input input--code" rows={6} value={text} onChange={(e) => (setText(e.target.value), setKey(crypto.randomUUID()))} aria-invalid={parseError ? true : undefined} />
           {parseError ? <span className="field__error">{parseError}</span> : <span className="field__hint">Tasks read these values as {'{{ input.name }}'}.</span>}
         </div>
         {error ? <ErrorNotice error={error} /> : null}
@@ -257,24 +249,6 @@ function RunDialog({ pending, error, dirty, onClose, onRun }: { pending: boolean
           </button>
         </div>
       </form>
-    </Dialog>
-  );
-}
-
-export function ConfirmDialog(props: { title: string; body: string; confirm: string; cancel: string; onConfirm: () => void; onCancel: () => void }) {
-  return (
-    <Dialog title={props.title} onClose={props.onCancel}>
-      <div className="dialog__body">
-        <p>{props.body}</p>
-        <div className="dialog__actions">
-          <button className="button" onClick={props.onCancel} autoFocus>
-            {props.cancel}
-          </button>
-          <button className="button button--danger" onClick={props.onConfirm}>
-            {props.confirm}
-          </button>
-        </div>
-      </div>
     </Dialog>
   );
 }

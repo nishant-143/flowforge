@@ -1,3 +1,4 @@
+import { TRIGGER_WORDS } from '../../api/types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react';
 import { useMemo, useState } from 'react';
@@ -68,6 +69,10 @@ export function RunPage() {
           <div>
             <dt>Started</dt>
             <dd>{dateTime(run.createdAt)}</dd>
+          </div>
+          <div>
+            <dt>Started by</dt>
+            <dd>{TRIGGER_WORDS[run.trigger] ?? run.trigger}</dd>
           </div>
           <div>
             <dt>Duration</dt>

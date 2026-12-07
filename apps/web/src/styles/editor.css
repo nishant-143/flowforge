@@ -15,6 +15,16 @@
 .run__body {
   flex: 1;
 }
+/*
+ * The workflow page is exactly one viewport tall (the diagram fills it). Tabs with long content scroll
+ * INSIDE it; overflowing the page instead would outgrow the shell's grid row and the sticky rail with it
+ * (it did: on the Triggers tab the rail stopped halfway down).
+ */
+.workflow__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
 
 .workflow__header,
 .run__header {

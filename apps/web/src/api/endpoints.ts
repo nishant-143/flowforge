@@ -1,7 +1,7 @@
-import type { WorkflowDefinitionInput } from '@flowforge/shared';
+import type { CredentialInput, ScheduleInput, WorkflowDefinitionInput } from '@flowforge/shared';
 import { api } from './client';
 import { clearSession, setSession } from './session';
-import type { RunDetail, RunEvent, User, VersionSummary, WorkflowDetail, WorkflowListItem, WorkflowRun } from './types';
+import type { Credential, RunDetail, RunEvent, ScheduleTrigger, Triggers, User, VersionSummary, WebhookTrigger, WorkflowDetail, WorkflowListItem, WorkflowRun } from './types';
 
 /** One function per endpoint: the only place that knows URLs, methods and response envelopes. */
 
@@ -85,8 +85,13 @@ export async function duplicateWorkflow(id: string): Promise<WorkflowDetail> {
 }
 
 // ── Runs ─────────────────────────────────────────────────────────────────────────────────────────
-export async function startRun(workflowId: string, input: Record<string, unknown> = {}): Promise<WorkflowRun> {
-  return (await api.request<{ run: WorkflowRun }>(`/api/workflows/${workflowId}/runs`, { method: 'POST', body: { input } })).data.run;
+/**
+ * `idempotencyKey`: one per intended run. If the response is lost and the request is sent again (or the
+ * button is pressed twice), the server returns the run the first request started instead of a second one.
+ */
+export async function startRun(workflowId: string, input: Record<string, unknown> = {}, idempotencyKey?: string): Promise<WorkflowRun> {
+  const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
+  return (await api.request<{ run: WorkflowRun }>(`/api/workflows/${workflowId}/runs`, { method: 'POST', body: { input }, headers })).data.run;
 }
 
 export async function listRuns(workflowId: string): Promise<WorkflowRun[]> {
@@ -107,4 +112,45 @@ export async function resumeRun(runId: string): Promise<RunDetail> {
 
 export async function listRunEvents(runId: string, after = 0): Promise<RunEvent[]> {
   return (await api.request<{ events: RunEvent[] }>(`/api/runs/${runId}/events?after=${after}`)).data.events;
+}
+
+// ── Credentials (write-only secrets: no endpoint returns one) ───────────────────────────────────
+export async function listCredentials(): Promise<Credential[]> {
+  return (await api.request<{ credentials: Credential[] }>('/api/credentials')).data.credentials;
+}
+
+export async function createCredential(input: CredentialInput): Promise<Credential> {
+  return (await api.request<{ credential: Credential }>('/api/credentials', { method: 'POST', body: input })).data.credential;
+}
+
+export async function replaceCredential(id: string, input: CredentialInput): Promise<Credential> {
+  return (await api.request<{ credential: Credential }>(`/api/credentials/${id}`, { method: 'PUT', body: input })).data.credential;
+}
+
+export async function deleteCredential(id: string): Promise<void> {
+  await api.request(`/api/credentials/${id}`, { method: 'DELETE' });
+}
+
+// ── Triggers ─────────────────────────────────────────────────────────────────────────────────────
+const triggersUrl = (workflowId: string) => `/api/workflows/${workflowId}/triggers`;
+
+export async function getTriggers(workflowId: string): Promise<Triggers> {
+  return (await api.request<Triggers>(triggersUrl(workflowId))).data;
+}
+
+export async function saveSchedule(workflowId: string, input: ScheduleInput): Promise<ScheduleTrigger> {
+  return (await api.request<{ schedule: ScheduleTrigger }>(`${triggersUrl(workflowId)}/schedule`, { method: 'PUT', body: input })).data.schedule;
+}
+
+/** Creates the webhook or replaces its secret. The secret is in this response only. */
+export async function createWebhook(workflowId: string): Promise<{ webhook: WebhookTrigger; secret: string }> {
+  return (await api.request<{ webhook: WebhookTrigger; secret: string }>(`${triggersUrl(workflowId)}/webhook`, { method: 'POST' })).data;
+}
+
+export async function setTriggerEnabled(workflowId: string, type: 'webhook' | 'schedule', enabled: boolean): Promise<Triggers> {
+  return (await api.request<Triggers>(`${triggersUrl(workflowId)}/${type}`, { method: 'PATCH', body: { enabled } })).data;
+}
+
+export async function removeTrigger(workflowId: string, type: 'webhook' | 'schedule'): Promise<void> {
+  await api.request(`${triggersUrl(workflowId)}/${type}`, { method: 'DELETE' });
 }

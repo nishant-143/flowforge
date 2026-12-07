@@ -117,3 +117,39 @@ export interface RunEvent {
 }
 
 export const TERMINAL_RUN_EVENTS: ReadonlySet<RunEventType> = new Set(['run.succeeded', 'run.failed', 'run.cancelled']);
+
+export const TRIGGER_WORDS: Record<string, string> = { manual: 'Manual', api: 'API', webhook: 'Webhook', schedule: 'Schedule' };
+
+export type CredentialType = 'bearer' | 'header' | 'basic';
+export interface Credential {
+  id: string;
+  name: string;
+  type: CredentialType;
+  /** "…4242", "X-API-Key …4242" or a username — enough to recognise it, never the secret. */
+  hint: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebhookTrigger {
+  id: string;
+  enabled: boolean;
+  path: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface ScheduleTrigger {
+  id: string;
+  enabled: boolean;
+  cron: string;
+  timezone: string;
+  nextRunAt: string | null;
+  lastFiredAt: string | null;
+  lastError: string | null;
+  upcoming: string[];
+}
+export interface Triggers {
+  webhook: WebhookTrigger | null;
+  schedule: ScheduleTrigger | null;
+}

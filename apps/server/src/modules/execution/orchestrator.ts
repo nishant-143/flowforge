@@ -18,7 +18,7 @@ import type { TaskJob, TaskQueue } from './queue.js';
 export type TaskError = Record<string, unknown> & { name: string; message: string; retryable?: boolean; retryAfterMs?: number };
 export type TaskResult = { ok: true; output: unknown } | { ok: false; error: TaskError };
 
-type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+export type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 type DagEntry = { definition: WorkflowDefinition; dag: DagAnalysis };
 
 const ACTIVE: ReadonlySet<TaskStatus> = new Set(['pending', 'queued', 'running']);
@@ -27,11 +27,41 @@ const TERMINAL_RUN = new Set(['succeeded', 'failed', 'cancelled']);
 export type CompletionOutcome = 'stale' | 'retry_scheduled' | 'succeeded' | 'failed';
 
 /** What a transaction hands back for after-COMMIT side effects. */
-interface Effects {
+export interface Effects {
   jobs: TaskJob[];
   events: RunEvent[];
 }
 const NO_EFFECTS: Effects = { jobs: [], events: [] };
+
+export type RunTrigger = 'manual' | 'api' | 'webhook' | 'schedule';
+
+export interface CreateRunParams {
+  workflowId: string;
+  versionId: string;
+  definition: WorkflowDefinition;
+  ownerId: string;
+  input: unknown;
+  trigger: RunTrigger;
+  triggerId?: string | null;
+  idempotencyKey?: string | null;
+  requestHash?: string | null;
+  /** Facts about how the run was started (webhook headers, receive time). Recorded in the run.created event, not in the input. */
+  triggerData?: Record<string, unknown>;
+}
+
+export interface CreatedRun {
+  run: WorkflowRun;
+  /** false = an earlier request with the same idempotency key already created `run`. */
+  created: boolean;
+}
+
+/** Same idempotency key, different request: almost always a client bug (a reused key), so refuse loudly. */
+export class IdempotencyKeyReusedError extends Error {
+  override name = 'IdempotencyKeyReusedError';
+  constructor(readonly existingRunId: string) {
+    super('This Idempotency-Key was already used with a different request');
+  }
+}
 
 /**
  * The orchestrator owns every state transition of runs and task_runs.
@@ -60,53 +90,82 @@ export class Orchestrator {
   // Start
   // ─────────────────────────────────────────────────────────────────────────────────────────────
 
-  async createRun(params: {
-    workflowId: string;
-    versionId: string;
-    definition: WorkflowDefinition;
-    ownerId: string;
-    input: unknown;
-    trigger: string;
-  }): Promise<WorkflowRun> {
+  /** Create a run in its own transaction, then enqueue and publish. */
+  async createRun(params: CreateRunParams): Promise<CreatedRun> {
+    const result = await this.db.transaction((tx) => this.insertRun(tx, params));
+    await this.publishCreated(result);
+    return { run: result.run, created: result.created };
+  }
+
+  /**
+   * Insert a run inside the CALLER's transaction (the scheduler creates the run and advances
+   * next_run_at atomically). The caller must call publishCreated() after COMMIT.
+   *
+   * Idempotency: INSERT … ON CONFLICT (workflow_id, idempotency_key) DO NOTHING.
+   *   - no key                → always inserts (NULLs never conflict)
+   *   - new key               → inserts
+   *   - key seen before       → inserts nothing; we return the run the first request created
+   *   - two requests at once  → the second INSERT WAITS for the first transaction (unique index),
+   *                             then does nothing once it commits — so even a race yields one run.
+   * The check and the insert are ONE statement. "SELECT, and INSERT if missing" would be two, and two
+   * concurrent requests could both see "missing" and both insert.
+   */
+  async insertRun(tx: Tx, params: CreateRunParams): Promise<CreatedRun & { effects: Effects }> {
     const { dag } = this.analyze(params.versionId, params.definition);
     const roots = new Set(dag.roots);
 
-    const { run, jobs, events } = await this.db.transaction(async (tx) => {
-      const [run] = await tx
-        .insert(workflowRuns)
-        .values({
-          workflowId: params.workflowId,
-          workflowVersionId: params.versionId,
-          ownerId: params.ownerId,
-          input: params.input ?? {},
-          trigger: params.trigger,
-        })
-        .returning();
-      const now = new Date();
-      const rows = await tx
-        .insert(taskRuns)
-        .values(
-          params.definition.tasks.map((t) => ({
-            runId: run!.id,
-            taskKey: t.key,
-            taskType: t.type,
-            maxAttempts: t.retry.maxAttempts,
-            status: roots.has(t.key) ? ('queued' as const) : ('pending' as const),
-            queuedAt: roots.has(t.key) ? now : null,
-          })),
-        )
-        .returning({ id: taskRuns.id, key: taskRuns.taskKey, status: taskRuns.status });
-      const queued = rows.filter((r) => r.status === 'queued');
-      const events = await appendEvents(tx, run!.id, [
-        { type: 'run.created', data: { trigger: params.trigger, taskCount: rows.length } },
-        ...queued.map((r): NewRunEvent => ({ type: 'task.queued', taskKey: r.key, data: { attempt: 1 } })),
-      ]);
-      return { run: run!, events, jobs: queued.map((r) => ({ runId: run!.id, taskRunId: r.id, attempt: 1 })) };
-    });
+    const [run] = await tx
+      .insert(workflowRuns)
+      .values({
+        workflowId: params.workflowId,
+        workflowVersionId: params.versionId,
+        ownerId: params.ownerId,
+        input: params.input ?? {},
+        trigger: params.trigger,
+        triggerId: params.triggerId ?? null,
+        idempotencyKey: params.idempotencyKey ?? null,
+        requestHash: params.requestHash ?? null,
+      })
+      .onConflictDoNothing({ target: [workflowRuns.workflowId, workflowRuns.idempotencyKey] })
+      .returning();
 
-    await this.afterCommit(run.id, { jobs, events });
-    this.logger.info({ runId: run.id, roots: jobs.length }, 'Run created');
-    return run;
+    if (!run) {
+      // Conflict: a run with this key exists (committed — ON CONFLICT waited for it). Read committed sees it.
+      const [existing] = await tx
+        .select()
+        .from(workflowRuns)
+        .where(and(eq(workflowRuns.workflowId, params.workflowId), eq(workflowRuns.idempotencyKey, params.idempotencyKey!)));
+      if (existing!.requestHash !== (params.requestHash ?? null)) throw new IdempotencyKeyReusedError(existing!.id);
+      return { run: existing!, created: false, effects: NO_EFFECTS };
+    }
+
+    const now = new Date();
+    const rows = await tx
+      .insert(taskRuns)
+      .values(
+        params.definition.tasks.map((t) => ({
+          runId: run.id,
+          taskKey: t.key,
+          taskType: t.type,
+          maxAttempts: t.retry.maxAttempts,
+          status: roots.has(t.key) ? ('queued' as const) : ('pending' as const),
+          queuedAt: roots.has(t.key) ? now : null,
+        })),
+      )
+      .returning({ id: taskRuns.id, key: taskRuns.taskKey, status: taskRuns.status });
+    const queued = rows.filter((r) => r.status === 'queued');
+    const events = await appendEvents(tx, run.id, [
+      { type: 'run.created', data: { trigger: params.trigger, taskCount: rows.length, ...(params.triggerData && { request: params.triggerData }) } },
+      ...queued.map((r): NewRunEvent => ({ type: 'task.queued', taskKey: r.key, data: { attempt: 1 } })),
+    ]);
+    return { run, created: true, effects: { events, jobs: queued.map((r) => ({ runId: run.id, taskRunId: r.id, attempt: 1 })) } };
+  }
+
+  /** After COMMIT of insertRun's transaction. A no-op for an idempotent replay. */
+  async publishCreated(result: CreatedRun & { effects: Effects }): Promise<void> {
+    if (!result.created) return;
+    await this.afterCommit(result.run.id, result.effects);
+    this.logger.info({ runId: result.run.id, trigger: result.run.trigger, roots: result.effects.jobs.length }, 'Run created');
   }
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────

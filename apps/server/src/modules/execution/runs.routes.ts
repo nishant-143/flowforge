@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate, requireAuth } from '../../middleware/authenticate.js';
 import { validateBody } from '../../middleware/validate.js';
 import { uuidParam } from '../../lib/http.js';
+import { hashJson, readIdempotencyKey } from '../../lib/idempotency.js';
 import type { TokenService } from '../../lib/tokens.js';
 import type { RunService } from './runs.service.js';
 
@@ -14,11 +15,21 @@ export function runsRouter(runs: RunService, tokens: TokenService): Router {
 
   /**
    * 202 Accepted, not 200/201: the work has been ACCEPTED for asynchronous processing, not done.
-   * The client follows Location (or, in phase 5, the live event stream) to see progress.
+   * The client follows Location (or the live event stream) to see progress.
+   *
+   * With an Idempotency-Key, a retry of the same request returns the SAME run with 200 and
+   * `Idempotent-Replayed: true` (Stripe's header name) instead of starting a second one.
    */
   router.post('/workflows/:id/runs', auth, validateBody(StartRunSchema), async (req, res) => {
-    const run = await runs.start(requireAuth(req).userId, uuidParam(req, 'id'), (req.body as z.infer<typeof StartRunSchema>).input);
-    res.status(202).location(`/api/runs/${run.id}`).json({ run });
+    const key = readIdempotencyKey(req);
+    const { input } = req.body as z.infer<typeof StartRunSchema>;
+    const { run, created } = await runs.start(requireAuth(req).userId, uuidParam(req, 'id'), input, {
+      trigger: 'manual',
+      idempotencyKey: key && `api:${key}`,
+      requestHash: key && hashJson(input),
+    });
+    if (!created) res.setHeader('Idempotent-Replayed', 'true');
+    res.status(created ? 202 : 200).location(`/api/runs/${run.id}`).json({ run });
   });
 
   router.get('/workflows/:id/runs', auth, async (req, res) => {

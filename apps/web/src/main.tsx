@@ -10,6 +10,7 @@ import './styles/workflows.css';
 import './styles/diagram.css';
 import './styles/editor.css';
 import './styles/run.css';
+import './styles/triggers.css';
 
 import { QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
