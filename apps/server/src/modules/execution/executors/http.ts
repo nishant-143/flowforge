@@ -5,6 +5,13 @@ type HttpTask = Extract<TaskDefinition, { type: 'http' }>;
 
 export const MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MiB — outputs are stored in Postgres and passed downstream
 
+/**
+ * Status codes worth retrying. 408 Request Timeout, 425 Too Early, 429 Too Many Requests, and 5xx
+ * gateway/availability errors are typically transient. Other 4xx mean "your request is wrong" — it
+ * will be just as wrong next time. (501 Not Implemented is a 5xx that is NOT transient.)
+ */
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+
 export const httpExecutor: Executor<HttpTask> = async (task, ctx) => {
   // Render templates at execution time, when upstream outputs exist.
   const config = renderTemplate(task.config, ctx.template) as HttpTask['config'];
@@ -37,7 +44,8 @@ export const httpExecutor: Executor<HttpTask> = async (task, ctx) => {
     response = await fetch(url, { method: config.method, headers, body, signal: ctx.signal });
   } catch (err) {
     if (ctx.signal.aborted) throw ctx.signal.reason;
-    throw new TaskError(`Request failed: ${(err as Error).cause ? String((err as Error).cause) : (err as Error).message}`);
+    // DNS failure, connection refused/reset, TLS error… usually transient → retryable.
+    throw new TaskError(`Request failed: ${(err as Error).cause ? String((err as Error).cause) : (err as Error).message}`, {}, true);
   }
 
   const text = await readLimited(response, MAX_RESPONSE_BYTES);
@@ -53,10 +61,16 @@ export const httpExecutor: Executor<HttpTask> = async (task, ctx) => {
   const output = { status: response.status, headers: Object.fromEntries(response.headers), body: parsed };
 
   if (!response.ok) {
-    throw new TaskError(`HTTP ${response.status} ${response.statusText}`, {
-      status: response.status,
-      body: typeof parsed === 'string' ? parsed.slice(0, 2000) : parsed,
-    });
+    const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
+    throw new TaskError(
+      `HTTP ${response.status} ${response.statusText}`,
+      {
+        status: response.status,
+        body: typeof parsed === 'string' ? parsed.slice(0, 2000) : parsed,
+        ...(retryAfterMs !== undefined && { retryAfterMs }),
+      },
+      RETRYABLE_STATUS.has(response.status),
+    );
   }
   return output;
 };
@@ -78,4 +92,12 @@ async function readLimited(response: Response, limit: number): Promise<string> {
     chunks.push(value);
   }
   return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+/** Retry-After is either delta-seconds ("120") or an HTTP date ("Wed, 21 Oct 2026 07:28:00 GMT"). */
+export function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  if (/^\d+$/.test(value.trim())) return Number(value.trim()) * 1000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }

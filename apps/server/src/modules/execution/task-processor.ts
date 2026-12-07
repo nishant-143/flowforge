@@ -5,7 +5,7 @@ import type { Logger } from 'pino';
 import type { Database } from '../../db/client.js';
 import { taskRuns, workflowRuns } from '../../db/schema.js';
 import { getExecutor, TaskError } from './executors/index.js';
-import type { Orchestrator, TaskResult } from './orchestrator.js';
+import type { Orchestrator, TaskError as SerializedError, TaskResult } from './orchestrator.js';
 import type { TaskJobData } from './queue.js';
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -17,40 +17,49 @@ export class TaskTimeoutError extends Error {
   }
 }
 
+/** Thrown into the executor when this worker no longer owns the task (cancelled or taken over). */
+export class TaskOwnershipLostError extends Error {
+  constructor() {
+    super('Task is no longer owned by this worker (cancelled or reassigned)');
+    this.name = 'TaskOwnershipLostError';
+  }
+}
+
 interface ProcessorDeps {
   db: Database;
   orchestrator: Orchestrator;
   logger: Logger;
   workerId: string;
+  heartbeatIntervalMs: number;
 }
 
 /**
  * Lifecycle of one job:
- *   claim (Postgres) → build context → execute (with timeout) → orchestrator.completeTask
+ *   claim (Postgres) → build context → execute (timeout + heartbeat) → orchestrator.completeTask
  *
- * Note: the BullMQ job "completes" even when the TASK fails. A task failure is a business outcome,
- * recorded in Postgres. A BullMQ job failure means infrastructure broke (DB unreachable, bug).
+ * The BullMQ job "completes" even when the TASK fails: a task failure is a business outcome recorded
+ * in Postgres. Retries are scheduled by the orchestrator (state in Postgres), not by BullMQ.
  */
-export function createTaskProcessor({ db, orchestrator, logger, workerId }: ProcessorDeps) {
+export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs }: ProcessorDeps) {
   return async function processTask(job: Job<TaskJobData>): Promise<void> {
     const { taskRunId, runId } = job.data;
     const log = logger.child({ runId, taskRunId, jobId: job.id });
 
-    // ── CLAIM: compare-and-set queued → running ─────────────────────────────────────────────
-    // BullMQ is at-least-once: the same job can arrive twice (stalled lock, reconciler re-enqueue).
-    // Only one claimant's UPDATE matches `status = 'queued'`; everyone else gets 0 rows and drops it.
+    // ── CLAIM: compare-and-set queued → running; attempt+1 becomes this execution's FENCING TOKEN ──
+    const now = new Date();
     const [claimed] = await db
       .update(taskRuns)
-      .set({ status: 'running', attempt: sql`${taskRuns.attempt} + 1`, startedAt: new Date(), workerId })
+      .set({ status: 'running', attempt: sql`${taskRuns.attempt} + 1`, startedAt: now, heartbeatAt: now, nextAttemptAt: null, workerId })
       .where(and(eq(taskRuns.id, taskRunId), eq(taskRuns.status, 'queued')))
       .returning();
     if (!claimed) {
       log.warn('Task not in queued state; dropping duplicate/stale job');
       return;
     }
+    const attempt = claimed.attempt;
     await orchestrator.markRunStarted(runId);
 
-    // ── CONTEXT: definition (cached, immutable) + run input + outputs of succeeded tasks ────
+    // ── CONTEXT ─────────────────────────────────────────────────────────────────────────────
     const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, runId));
     const { definition } = await orchestrator.loadDag(db, run!.workflowVersionId);
     const task = definition.tasks.find((t) => t.key === claimed.taskKey)!;
@@ -60,36 +69,59 @@ export function createTaskProcessor({ db, orchestrator, logger, workerId }: Proc
       .where(and(eq(taskRuns.runId, runId), eq(taskRuns.status, 'succeeded')));
     const template = { input: run!.input, tasks: Object.fromEntries(done.map((d) => [d.key, { output: d.output }])) };
 
+    // ── HEARTBEAT: prove we're alive, and detect if we've lost ownership ────────────────────
+    // One AbortController for every reason to stop: timeout, cancellation, takeover.
+    const controller = new AbortController();
+    const heartbeat = setInterval(() => {
+      void db
+        .update(taskRuns)
+        .set({ heartbeatAt: new Date() })
+        // Fenced: only refreshes if WE still own this attempt.
+        .where(and(eq(taskRuns.id, taskRunId), eq(taskRuns.status, 'running'), eq(taskRuns.attempt, attempt)))
+        .returning({ id: taskRuns.id })
+        .then((rows) => {
+          if (rows.length === 0 && !controller.signal.aborted) {
+            log.info({ attempt }, 'Ownership lost (cancelled or reassigned); aborting');
+            controller.abort(new TaskOwnershipLostError());
+          }
+        })
+        // A DB hiccup must not kill the task; if heartbeats keep failing, the reconciler decides.
+        .catch((err: unknown) => log.warn({ err }, 'Heartbeat failed'));
+    }, heartbeatIntervalMs);
+
     // ── EXECUTE ─────────────────────────────────────────────────────────────────────────────
     const started = performance.now();
     let result: TaskResult;
     try {
-      const output = await withTimeout(task.timeoutMs, (signal) =>
+      const output = await withTimeout(controller, task.timeoutMs, (signal) =>
         getExecutor(task.type)(task, { runId, taskKey: task.key, template, signal, logger: log }),
       );
       result = { ok: true, output: toJsonValue(output) };
     } catch (err) {
       result = { ok: false, error: serializeError(err) };
+    } finally {
+      clearInterval(heartbeat);
     }
-    log.info({ taskKey: task.key, ok: result.ok, ms: Math.round(performance.now() - started) }, 'Task finished');
 
-    // ── REPORT ──────────────────────────────────────────────────────────────────────────────
-    await orchestrator.completeTask(taskRunId, result);
+    // ── REPORT (fenced by attempt) ──────────────────────────────────────────────────────────
+    const outcome = await orchestrator.completeTask(taskRunId, attempt, result);
+    log.info({ taskKey: task.key, attempt, outcome, ms: Math.round(performance.now() - started) }, 'Task attempt finished');
   };
 }
 
 /**
- * Runs `fn` with an AbortSignal that fires after `ms`. We also RACE against the signal, so even an
- * executor that ignores its signal can't hold the task past its timeout. (Its work may continue in
- * the background — cooperative cancellation is the only kind JavaScript has.)
+ * Runs `fn` with the controller's signal, aborting after `ms`. We also RACE against the signal, so even
+ * an executor that ignores it can't hold the task past its timeout or cancellation.
  */
-async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
+async function withTimeout<T>(controller: AbortController, ms: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const timer = setTimeout(() => controller.abort(new TaskTimeoutError(ms)), ms);
   try {
     return await Promise.race([
       fn(controller.signal),
-      new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })),
+      new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) reject(controller.signal.reason);
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+      }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -103,9 +135,17 @@ function toJsonValue(value: unknown): unknown {
   return JSON.parse(json);
 }
 
-function serializeError(err: unknown): Record<string, unknown> {
-  if (err instanceof TaskError) return { name: err.name, message: err.message, ...err.details };
-  if (err instanceof TaskTimeoutError || err instanceof TemplateError) return { name: err.name, message: err.message };
-  if (err instanceof Error) return { name: err.name, message: err.message };
-  return { name: 'Error', message: String(err) };
+/**
+ * Every error becomes plain JSON with an explicit `retryable` verdict:
+ *   TaskError        → the executor decided (503 yes, 404 no)
+ *   TaskTimeoutError → yes (the remote side may be faster next time)
+ *   TemplateError    → no (same inputs → same failure)
+ *   anything else    → no (an unexpected exception is probably a bug; retrying hides it)
+ */
+function serializeError(err: unknown): SerializedError {
+  if (err instanceof TaskError) return { name: err.name, message: err.message, retryable: err.retryable, ...err.details };
+  if (err instanceof TaskTimeoutError) return { name: err.name, message: err.message, retryable: true };
+  if (err instanceof TaskOwnershipLostError || err instanceof TemplateError) return { name: err.name, message: err.message, retryable: false };
+  if (err instanceof Error) return { name: err.name, message: err.message, retryable: false };
+  return { name: 'Error', message: String(err), retryable: false };
 }

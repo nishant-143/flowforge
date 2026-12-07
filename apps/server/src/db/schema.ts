@@ -142,6 +142,7 @@ export const workflowRuns = pgTable(
     trigger: text('trigger').notNull().default('manual'),
     input: jsonb('input').notNull().default({}),
     error: jsonb('error'),
+    resumeCount: integer('resume_count').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp('started_at', { withTimezone: true }),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -168,6 +169,10 @@ export const taskRuns = pgTable(
     output: jsonb('output'),
     error: jsonb('error'),
     workerId: text('worker_id'),
+    /** Refreshed every few seconds by the worker executing the task. Stale → the worker is presumed dead. */
+    heartbeatAt: timestamp('heartbeat_at', { withTimezone: true }),
+    /** When a scheduled retry becomes due (null when not waiting for a retry). */
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
     queuedAt: timestamp('queued_at', { withTimezone: true }),
     startedAt: timestamp('started_at', { withTimezone: true }),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -175,8 +180,9 @@ export const taskRuns = pgTable(
   },
   (t) => [
     uniqueIndex('task_runs_run_task_unique').on(t.runId, t.taskKey),
-    // For the phase-4 reconciler: "queued/running tasks that have been stuck too long".
+    // Reconciler sweeps: "running with a stale heartbeat" and "queued for too long".
     index('task_runs_status_queued_idx').on(t.status, t.queuedAt),
+    index('task_runs_status_heartbeat_idx').on(t.status, t.heartbeatAt),
   ],
 );
 
@@ -184,3 +190,29 @@ export type WorkflowRun = typeof workflowRuns.$inferSelect;
 export type TaskRun = typeof taskRuns.$inferSelect;
 export type RunStatus = (typeof runStatus.enumValues)[number];
 export type TaskStatus = (typeof taskStatus.enumValues)[number];
+
+export const attemptStatus = pgEnum('attempt_status', ['succeeded', 'failed', 'cancelled']);
+
+/**
+ * Append-only history: one row per FINISHED attempt of a task. task_runs holds only the latest state;
+ * this table answers "what happened on attempt 1, 2, 3?" — which worker, how long, which error.
+ */
+export const taskAttempts = pgTable(
+  'task_attempts',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    taskRunId: uuid('task_run_id')
+      .notNull()
+      .references(() => taskRuns.id, { onDelete: 'cascade' }),
+    attempt: integer('attempt').notNull(),
+    status: attemptStatus('status').notNull(),
+    error: jsonb('error'),
+    workerId: text('worker_id'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }).notNull(),
+  },
+  // One record per attempt, even if two code paths race to record it.
+  (t) => [uniqueIndex('task_attempts_task_attempt_unique').on(t.taskRunId, t.attempt)],
+);
+
+export type TaskAttempt = typeof taskAttempts.$inferSelect;

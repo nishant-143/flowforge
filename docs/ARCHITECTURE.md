@@ -104,7 +104,8 @@ workflow_runs(id, workflow_id, workflow_version_id, status, trigger, input JSONB
 task_runs(id, run_id, task_key, status, attempt, max_attempts, output JSONB, error JSONB,
           worker_id, heartbeat_at, queued_at, started_at, finished_at)
    UNIQUE(run_id, task_key)
-task_attempts(id, task_run_id, attempt, status, error, started_at, finished_at)   -- history
+task_attempts(id, task_run_id, attempt, status, error, worker_id, started_at, finished_at)   -- history
+   -- task_runs also has heartbeat_at, next_attempt_at; workflow_runs has resume_count (phase 4)
 run_events(id BIGSERIAL, run_id, task_run_id, type, level, message, data JSONB, created_at)
    INDEX(run_id, id)  -- SSE replay cursor
 
@@ -218,7 +219,7 @@ apps/server     ONE backend codebase, TWO process types (a "modular monolith", l
                 Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
 apps/web        React + Vite frontend
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file, AUTH.md (auth deep dive)
+docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4)
 ```
 
 ## 10. Build plan
@@ -229,7 +230,7 @@ docs/           this file, AUTH.md (auth deep dive)
 | 1 ✅ | DB schema + migrations, auth (register/login/refresh/logout) | Migrations, hashing, JWT, refresh rotation, transactions |
 | 2 ✅ | Workflow CRUD + immutable versions | Ownership/authorization, JSONB, optimistic concurrency |
 | 3 ✅ | Execution engine: queue, worker, executors, orchestrator | Redis, BullMQ internals, row locking, fan-in race |
-| 4 | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
+| 4 ✅ | Retries, timeouts, failure isolation, resume, cancel, reconciler | At-least-once, idempotency, crash recovery |
 | 5 | Run events + SSE | Pub/Sub, replay, horizontal scaling |
 | 6 | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |
 | 7 | Triggers (webhook, cron) + credentials | HMAC/secret URLs, distributed cron, encryption |

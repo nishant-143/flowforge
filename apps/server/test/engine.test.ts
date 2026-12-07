@@ -164,7 +164,7 @@ describe('failure isolation', () => {
     const t0 = Date.now();
     const runId = await startRun({ tasks: [http('slow', `${api.url}/slow?ms=3000`, [], { timeoutMs: 200 })] });
     const result = await waitForRun(runId);
-    expect(result.task('slow').error).toEqual({ name: 'TaskTimeoutError', message: 'Task timed out after 200 ms' });
+    expect(result.task('slow').error).toEqual({ name: 'TaskTimeoutError', message: 'Task timed out after 200 ms', retryable: true });
     expect(Date.now() - t0).toBeLessThan(2500);
   });
 

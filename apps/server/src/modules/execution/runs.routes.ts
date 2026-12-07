@@ -29,5 +29,15 @@ export function runsRouter(runs: RunService, tokens: TokenService): Router {
     res.json(await runs.get(requireAuth(req).userId, uuidParam(req, 'runId')));
   });
 
+  // Cancellation takes effect immediately in Postgres; executing tasks abort at their next heartbeat.
+  router.post('/runs/:runId/cancel', auth, async (req, res) => {
+    res.json(await runs.cancel(requireAuth(req).userId, uuidParam(req, 'runId')));
+  });
+
+  // 202: the failed part of the run has been re-queued and will execute asynchronously.
+  router.post('/runs/:runId/resume', auth, async (req, res) => {
+    res.status(202).json(await runs.resume(requireAuth(req).userId, uuidParam(req, 'runId')));
+  });
+
   return router;
 }

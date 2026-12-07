@@ -5,6 +5,7 @@ import { createDb } from './db/client.js';
 import { createRedis } from './lib/redis.js';
 import { Orchestrator } from './modules/execution/orchestrator.js';
 import { BullTaskQueue, createTaskWorker } from './modules/execution/queue.js';
+import { Reconciler } from './modules/execution/reconciler.js';
 import { createTaskProcessor } from './modules/execution/task-processor.js';
 
 /**
@@ -21,8 +22,15 @@ const redis = createRedis(env.REDIS_URL);
 const queue = new BullTaskQueue(redis, env.TASK_QUEUE_NAME); // workers enqueue downstream tasks too
 const orchestrator = new Orchestrator(db, queue, logger);
 
-const worker = createTaskWorker(redis, env.TASK_QUEUE_NAME, env.WORKER_CONCURRENCY, createTaskProcessor({ db, orchestrator, logger, workerId }));
+const worker = createTaskWorker(redis, env.TASK_QUEUE_NAME, env.WORKER_CONCURRENCY, createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS }));
 worker.on('failed', (job, err) => logger.error({ jobId: job?.id, err }, 'Job crashed (infrastructure error)'));
+// Every worker process runs a reconciler; an advisory lock in Postgres lets only one sweep at a time.
+const reconciler = new Reconciler(db, orchestrator, queue, logger, {
+  staleTaskAfterMs: env.STALE_TASK_AFTER_MS,
+  stuckQueuedAfterMs: env.STUCK_QUEUED_AFTER_MS,
+  intervalMs: env.RECONCILE_INTERVAL_MS,
+});
+reconciler.start();
 worker.on('ready', () => logger.info({ workerId, concurrency: env.WORKER_CONCURRENCY, queue: env.TASK_QUEUE_NAME }, 'Worker ready'));
 
 /**
@@ -33,6 +41,7 @@ worker.on('ready', () => logger.info({ workerId, concurrency: env.WORKER_CONCURR
 const shutdown = async (signal: string) => {
   logger.info({ signal }, 'Draining worker');
   setTimeout(() => process.exit(1), 30_000).unref();
+  await reconciler.stop();
   await worker.close();
   await queue.close();
   redis.disconnect();

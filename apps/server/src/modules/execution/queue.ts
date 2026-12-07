@@ -13,6 +13,11 @@ export interface TaskJobData {
 export interface TaskJob extends TaskJobData {
   /** Attempt number this job is meant to execute (1-based). Part of the job id → dedupe key. */
   attempt: number;
+  /**
+   * Retry backoff. BullMQ puts delayed jobs in a sorted set scored by "run at" timestamp
+   * (bull:<queue>:delayed) and promotes them to `wait` when due — no worker sits idle waiting.
+   */
+  delayMs?: number;
 }
 
 /** What the rest of the code depends on — an interface, so tests or a future backend can swap it. */
@@ -43,7 +48,7 @@ export class BullTaskQueue implements TaskQueue {
         data: { runId: j.runId, taskRunId: j.taskRunId },
         // Deterministic job id: adding the same (task, attempt) twice while the first is still in
         // Redis is a no-op. BullMQ forbids ':' in custom ids, hence '-a'.
-        opts: { jobId: `${j.taskRunId}-a${j.attempt}` },
+        opts: { jobId: `${j.taskRunId}-a${j.attempt}`, ...(j.delayMs && j.delayMs > 0 && { delay: j.delayMs }) },
       })),
     );
   }

@@ -14,11 +14,18 @@ export interface ExecutorContext {
 /** Strategy pattern: one function per task type, selected by `task.type`. */
 export type Executor<T extends TaskDefinition = TaskDefinition> = (task: T, ctx: ExecutorContext) => Promise<unknown>;
 
-/** A task failure with structured details that end up in task_runs.error (shown in the UI). */
+/**
+ * A task failure with structured details that end up in task_runs.error (shown in the UI).
+ *
+ * `retryable` is the executor's judgement of whether trying again could succeed:
+ *   transient (network blip, 503, 429, timeout)    → true   — retrying may work
+ *   permanent (404, 400, bad template, bad JSONata) → false  — retrying wastes time and load
+ */
 export class TaskError extends Error {
   constructor(
     message: string,
     readonly details: Record<string, unknown> = {},
+    readonly retryable = false,
   ) {
     super(message);
     this.name = 'TaskError';

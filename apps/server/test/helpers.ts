@@ -10,6 +10,7 @@ import { createDb } from '../src/db/client.js';
 import { createRedis } from '../src/lib/redis.js';
 import { Orchestrator } from '../src/modules/execution/orchestrator.js';
 import { BullTaskQueue, createTaskWorker } from '../src/modules/execution/queue.js';
+import { Reconciler } from '../src/modules/execution/reconciler.js';
 import { createTaskProcessor } from '../src/modules/execution/task-processor.js';
 import { TEST_DATABASE_URL } from './global-setup.js';
 
@@ -20,6 +21,11 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     DATABASE_URL: TEST_DATABASE_URL,
     JWT_ACCESS_SECRET: 'test-secret-that-is-at-least-32-characters',
     LOG_LEVEL: 'silent',
+    // Fast reliability timings so tests observe heartbeats/reconciliation in ~1 s, not minutes.
+    HEARTBEAT_INTERVAL_MS: '100',
+    STALE_TASK_AFTER_MS: '1000',
+    STUCK_QUEUED_AFTER_MS: '1000',
+    RECONCILE_INTERVAL_MS: '200',
     ...envOverrides,
   });
   const { db, pool } = createDb(env.DATABASE_URL, 30);
@@ -34,16 +40,34 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
 
   /** Starts an in-process worker — the same code `src/worker.ts` runs, minus process plumbing. */
   function startWorker(opts: { concurrency?: number; workerId?: string; orchestrator?: Orchestrator } = {}): Worker {
-    const processor = createTaskProcessor({ db, orchestrator: opts.orchestrator ?? orchestrator, logger, workerId: opts.workerId ?? 'test-worker' });
+    const processor = createTaskProcessor({
+      db,
+      orchestrator: opts.orchestrator ?? orchestrator,
+      logger,
+      workerId: opts.workerId ?? 'test-worker',
+      heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS,
+    });
     const worker = createTaskWorker(redis, queueName, opts.concurrency ?? 10, processor);
     workers.push(worker);
     return worker;
   }
 
+  const reconcilers: Reconciler[] = [];
+  function createReconciler(): Reconciler {
+    const r = new Reconciler(db, orchestrator, taskQueue, logger, {
+      staleTaskAfterMs: env.STALE_TASK_AFTER_MS,
+      stuckQueuedAfterMs: env.STUCK_QUEUED_AFTER_MS,
+      intervalMs: env.RECONCILE_INTERVAL_MS,
+    });
+    reconcilers.push(r);
+    return r;
+  }
+
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE users, refresh_tokens, workflows, workflow_versions, workflow_runs, task_runs CASCADE`);
+    await db.execute(sql`TRUNCATE users, refresh_tokens, workflows, workflow_versions, workflow_runs, task_runs, task_attempts CASCADE`);
   });
   afterAll(async () => {
+    await Promise.all(reconcilers.map((r) => r.stop()));
     await Promise.all(workers.map((w) => w.close()));
     await taskQueue.queue.obliterate({ force: true });
     await taskQueue.close();
@@ -51,7 +75,7 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     await pool.end();
   });
 
-  return { app, db, env, taskQueue, orchestrator, startWorker, request: () => supertest(app) };
+  return { app, db, env, taskQueue, orchestrator, startWorker, createReconciler, queueName, request: () => supertest(app) };
 }
 
 /** Extract the raw refresh token value from a Set-Cookie header. */

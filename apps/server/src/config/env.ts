@@ -15,6 +15,13 @@ const EnvSchema = z.object({
   TASK_QUEUE_NAME: z.string().min(1).default('tasks'),
   /** How many tasks ONE worker process executes concurrently (they're mostly I/O-bound: HTTP calls). */
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(500).default(10),
+  /** How often a busy worker proves it's alive. */
+  HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(5_000),
+  /** A running task with no heartbeat for this long is presumed lost (worker died). Must be ≫ heartbeat interval. */
+  STALE_TASK_AFTER_MS: z.coerce.number().int().positive().default(30_000),
+  /** A queued task not picked up for this long is re-enqueued (its job may have been lost). */
+  STUCK_QUEUED_AFTER_MS: z.coerce.number().int().positive().default(60_000),
+  RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(10_000),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

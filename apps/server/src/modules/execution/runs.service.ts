@@ -1,13 +1,13 @@
 import type { WorkflowDefinition } from '@flowforge/shared';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
-import { taskRuns, workflowRuns, workflows, workflowVersions, type TaskRun, type WorkflowRun } from '../../db/schema.js';
+import { taskAttempts, taskRuns, workflowRuns, workflows, workflowVersions, type TaskAttempt, type TaskRun, type WorkflowRun } from '../../db/schema.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import type { Orchestrator } from './orchestrator.js';
 
 export interface RunDetail {
   run: WorkflowRun;
-  tasks: TaskRun[];
+  tasks: (TaskRun & { attempts: TaskAttempt[] })[];
   /** The exact graph this run executes (its pinned version) — the UI draws the run view from it. */
   definition: WorkflowDefinition;
 }
@@ -47,7 +47,31 @@ export class RunService {
       .where(and(eq(workflowRuns.id, runId), eq(workflowRuns.ownerId, ownerId)));
     if (!row) throw notFound('Run not found');
     const tasks = await this.db.select().from(taskRuns).where(eq(taskRuns.runId, runId)).orderBy(asc(taskRuns.createdAt), asc(taskRuns.taskKey));
-    return { run: row.run, tasks, definition: row.definition };
+    const attempts = await this.db
+      .select({ attempt: taskAttempts })
+      .from(taskAttempts)
+      .innerJoin(taskRuns, eq(taskRuns.id, taskAttempts.taskRunId))
+      .where(eq(taskRuns.runId, runId))
+      .orderBy(asc(taskAttempts.attempt));
+    const byTask = Map.groupBy(attempts.map((a) => a.attempt), (a) => a.taskRunId);
+    return { run: row.run, tasks: tasks.map((t) => ({ ...t, attempts: byTask.get(t.id) ?? [] })), definition: row.definition };
+  }
+
+  async cancel(ownerId: string, runId: string): Promise<RunDetail> {
+    await this.assertOwned(ownerId, runId);
+    if (!(await this.orchestrator.cancelRun(runId))) throw conflict('RUN_NOT_ACTIVE', 'Only queued or running runs can be cancelled');
+    return this.get(ownerId, runId);
+  }
+
+  async resume(ownerId: string, runId: string): Promise<RunDetail> {
+    await this.assertOwned(ownerId, runId);
+    if (!(await this.orchestrator.resumeRun(runId))) throw conflict('RUN_NOT_RESUMABLE', 'Only failed or cancelled runs can be resumed');
+    return this.get(ownerId, runId);
+  }
+
+  private async assertOwned(ownerId: string, runId: string): Promise<void> {
+    const [row] = await this.db.select({ id: workflowRuns.id }).from(workflowRuns).where(and(eq(workflowRuns.id, runId), eq(workflowRuns.ownerId, ownerId)));
+    if (!row) throw notFound('Run not found');
   }
 
   async listForWorkflow(ownerId: string, workflowId: string, limit = 50): Promise<WorkflowRun[]> {
