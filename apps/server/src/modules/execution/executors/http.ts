@@ -1,4 +1,6 @@
 import { renderTemplate, type CredentialSecret, type TaskDefinition } from '@flowforge/shared';
+import { BlockedAddressError } from '../../../lib/net/network-policy.js';
+import { TooManyRedirectsError } from '../../../lib/net/safe-http.js';
 import { TaskError, type Executor } from './types.js';
 
 type HttpTask = Extract<TaskDefinition, { type: 'http' }>;
@@ -23,7 +25,6 @@ export const httpExecutor: Executor<HttpTask> = async (task, ctx) => {
     throw new TaskError(`Invalid URL after rendering templates: ${String(config.url)}`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new TaskError(`Unsupported protocol ${url.protocol}`);
-  // TODO(phase 8): SSRF protection — block private/loopback/link-local addresses and re-check on redirects.
 
   const headers = new Headers({
     'user-agent': 'FlowForge/0.1',
@@ -50,13 +51,15 @@ export const httpExecutor: Executor<HttpTask> = async (task, ctx) => {
     if (!headers.has('content-type') && typeof config.body !== 'string') headers.set('content-type', 'application/json');
   }
 
-  let response: Response;
+  let response: Awaited<ReturnType<typeof ctx.http.request>>;
   try {
-    // redirect: 'manual' when a credential is attached. fetch strips Authorization on cross-origin redirects,
+    // No redirects when a credential is attached. fetch strips Authorization on cross-origin redirects,
     // but NOT custom headers such as X-API-Key: a redirect to another host would hand it the secret.
-    response = await fetch(url, { method: config.method, headers, body, signal: ctx.signal, redirect: secrets.length ? 'manual' : 'follow' });
+    response = await ctx.http.request(url, { method: config.method, headers, body, signal: ctx.signal }, { followRedirects: secrets.length === 0 });
   } catch (err) {
     if (ctx.signal.aborted) throw ctx.signal.reason;
+    if (err instanceof BlockedAddressError) throw new TaskError(err.message, { host: err.host, address: err.address }, false);
+    if (err instanceof TooManyRedirectsError) throw new TaskError(err.message, {}, false);
     // DNS failure, connection refused/reset, TLS error… usually transient → retryable.
     throw new TaskError(scrub(`Request failed: ${(err as Error).cause ? String((err as Error).cause) : (err as Error).message}`), {}, true);
   }
@@ -98,7 +101,7 @@ export const httpExecutor: Executor<HttpTask> = async (task, ctx) => {
 };
 
 /** Stream the body and stop at `limit` bytes — `await res.text()` would buffer a 5 GB response first. */
-async function readLimited(response: Response, limit: number): Promise<string> {
+async function readLimited(response: { body: { getReader(): ReadableStreamDefaultReader<Uint8Array> } | null }, limit: number): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

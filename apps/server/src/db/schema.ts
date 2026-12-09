@@ -52,6 +52,7 @@ export const refreshTokens = pgTable(
     uniqueIndex('refresh_tokens_token_hash_unique').on(t.tokenHash),
     index('refresh_tokens_family_idx').on(t.familyId),
     index('refresh_tokens_user_idx').on(t.userId),
+    index('refresh_tokens_expires_idx').on(t.expiresAt),
   ],
 );
 
@@ -167,6 +168,8 @@ export const workflowRuns = pgTable(
     index('workflow_runs_workflow_created_idx').on(t.workflowId, t.createdAt.desc()),
     // The arbiter for ON CONFLICT (workflow_id, idempotency_key) DO NOTHING — also wins concurrent races.
     uniqueIndex('workflow_runs_idempotency_unique').on(t.workflowId, t.idempotencyKey),
+    // Retention: "finished before the cutoff, oldest first". Partial: active runs (NULL) aren't in it.
+    index('workflow_runs_finished_idx').on(t.finishedAt).where(sql`${t.finishedAt} IS NOT NULL`),
   ],
 );
 

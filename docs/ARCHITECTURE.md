@@ -62,6 +62,9 @@ flowchart LR
   end
   subgraph Worker["Worker process (N instances)"]
     EXEC[Task executors<br/>http / transform / log]
+    NET[SSRF-safe HTTP client]
+    SBX[JSONata sandbox<br/>killable threads]
+    RET[Retention sweep]
     ORCH[Orchestrator<br/>completion + fan-out]
     REC[Reconciler sweeper]
     SCHED[Cron scheduler<br/>SKIP LOCKED]
@@ -82,6 +85,11 @@ flowchart LR
   REC -- re-enqueue --> R
   SCHED -- due schedules → runs --> PG
   HOOK -- create run (idempotent) --> PG
+  EXEC --> NET
+  EXEC --> SBX
+  NET -- public addresses only --> INTERNET((Internet))
+  RET -- batched deletes --> PG
+  REST -. rate limits .-> R
 ```
 
 **The golden rule: Postgres is the truth, Redis is the transport.**
@@ -213,24 +221,32 @@ the fallback). Details: `docs/REALTIME.md`.
   stored hashed, reuse detection revokes the whole token family.
 - Every query is scoped by `owner_id` (prevents IDOR — accessing another user's workflow by ID).
 - Zod validation on every request body; parameterised SQL only.
-- **SSRF protection** in the HTTP task: resolve DNS and block private/loopback/link-local ranges
-  (e.g. `169.254.169.254` cloud metadata), cap response size and time.
+- **SSRF protection** in the HTTP task: IP literals checked before connecting, hostnames checked inside the
+  connection's own DNS lookup (no rebinding gap), every redirect hop re-checked; private, loopback, link-local,
+  CGNAT, NAT64 and IPv4-mapped forms blocked (e.g. `169.254.169.254` cloud metadata). Response size and time capped.
+  See HARDENING.md.
+- **Expression sandbox:** JSONata runs in a pool of worker threads with a time limit and a heap limit; a runaway
+  expression kills its thread, never the worker process or its heartbeats.
 - Credentials encrypted with AES-256-GCM (AAD binds each ciphertext to its row); write-only API; decrypted
   only in the worker, for the run's owner; echoed secrets redacted from outputs; no redirects with a credential.
 - Webhooks: HMAC-SHA256 over the raw body + timestamp (5-minute window), constant-time compare,
   replays deduplicated by signature / Idempotency-Key. See TRIGGERS_AND_CREDENTIALS.md.
-- Rate limiting on auth and webhook endpoints; helmet; CORS allow-list.
+- **Rate limiting:** Redis token buckets (one Lua script, Redis clock) per IP on sign-in, sign-up and refresh; per
+  account on *failed* sign-ins; per user on starting runs; per webhook. Fails open after 250 ms if Redis is down.
+- **Retention:** finished runs older than 30 days (with tasks, attempts, events) and expired refresh tokens are
+  deleted in small batches by the workers.
+- `/health` is liveness only; `/ready` checks Postgres and Redis. helmet; CORS allow-list.
 
 ## 9. Repository layout
 
 ```
 apps/server     ONE backend codebase, TWO process types (a "modular monolith", like n8n start / n8n worker):
                   src/api.ts     Express REST + SSE + webhook receiver               npm run dev:api
-                  src/worker.ts  BullMQ consumer: executors, orchestrator, reconciler, scheduler  npm run dev:worker
+                  src/worker.ts  BullMQ consumer: executors, orchestrator, reconciler, scheduler, retention  npm run dev:worker
                 Both share src/db, src/modules/execution (orchestrator), so state transitions have one implementation.
 apps/web        React + Vite frontend (npm run dev → :5173, proxies /api to :4000); e2e/smoke.ts drives real Chrome
 packages/shared Zod schemas, DAG algorithms, shared types (used by all three)
-docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), FRONTEND.md (phase 6), TRIGGERS_AND_CREDENTIALS.md (phase 7), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
+docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2), EXECUTION_ENGINE.md (phase 3), RELIABILITY.md (phase 4), REALTIME.md (phase 5), FRONTEND.md (phase 6), TRIGGERS_AND_CREDENTIALS.md (phase 7), HARDENING.md (phase 8), PHASE_3_4_WALKTHROUGH.md (visual walkthrough of 3 + 4)
 ```
 
 ## 10. Build plan
@@ -245,4 +261,4 @@ docs/           this file + deep dives: AUTH.md (phase 1), WORKFLOWS.md (phase 2
 | 5 ✅ | Run events + SSE | Pub/Sub, replay, horizontal scaling |
 | 6 ✅ | Frontend: auth, list, editor, run view | React architecture, server vs client state, React Flow |
 | 7 ✅ | Triggers (webhook, cron) + credentials | HMAC/secret URLs, distributed cron, encryption |
-| 8 | Hardening: SSRF, rate limits, chaos tests, load test | Failure injection, observability |
+| 8 ✅ | Hardening: SSRF, expression sandbox, rate limits, retention, readiness, code splitting, load test | Defence in depth, measuring before claiming |

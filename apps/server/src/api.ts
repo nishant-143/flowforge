@@ -13,7 +13,7 @@ const { db, pool } = createDb(env.DATABASE_URL);
 const redis = createRedis(env.REDIS_URL);
 const taskQueue = new BullTaskQueue(redis, env.TASK_QUEUE_NAME);
 const bus = new RedisEventBus(redis, env.EVENTS_CHANNEL_PREFIX, logger);
-const server = createApp({ db, env, logger, taskQueue, bus }).listen(env.PORT, () => logger.info(`API listening on :${env.PORT}`));
+const server = createApp({ db, redis, env, logger, taskQueue, bus }).listen(env.PORT, () => logger.info(`API listening on :${env.PORT}`));
 
 /**
  * Graceful shutdown: on SIGTERM (what Docker/Kubernetes send before killing a container) stop

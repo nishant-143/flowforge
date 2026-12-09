@@ -4,6 +4,8 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import type { Logger } from 'pino';
+import type { Redis } from 'ioredis';
+import { RateLimiter } from './lib/rate-limit.js';
 import { sql } from 'drizzle-orm';
 import type { Database } from './db/client.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
@@ -27,6 +29,8 @@ import { TriggerService } from './modules/triggers/triggers.service.js';
 
 export interface AppDeps {
   db: Database;
+  /** For rate limits and readiness checks. */
+  redis: Redis;
   env: Env;
   logger: Logger;
   taskQueue: TaskQueue;
@@ -38,9 +42,10 @@ export interface AppDeps {
  * without a framework). Tests call createApp() with a test database; server.ts calls it with the real one.
  * Nothing here listens on a port, so Supertest can drive the app in-process.
  */
-export function createApp({ db, env, logger, taskQueue, bus }: AppDeps): Express {
+export function createApp({ db, redis, env, logger, taskQueue, bus }: AppDeps): Express {
   const tokens = new TokenService(env.JWT_ACCESS_SECRET, env.ACCESS_TOKEN_TTL_SECONDS);
   const auth = new AuthService(db, tokens, env.REFRESH_TOKEN_TTL_DAYS);
+  const limiter = new RateLimiter(redis, env.EVENTS_CHANNEL_PREFIX, logger, { enabled: env.RATE_LIMITS_ENABLED });
   const box = SecretBox.fromBase64(env.CREDENTIALS_ENCRYPTION_KEY, env.CREDENTIALS_PREVIOUS_KEYS);
   const credentialService = new CredentialService(db, box);
   const workflowService = new WorkflowService(db, credentialService);
@@ -49,25 +54,38 @@ export function createApp({ db, env, logger, taskQueue, bus }: AppDeps): Express
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
   app.use(helmet());
   app.use(cors({ origin: env.CORS_ORIGIN.split(','), credentials: true, exposedHeaders: ['ETag', 'Location'] }));
   app.use(pinoHttp({ logger, autoLogging: env.NODE_ENV !== 'test' }));
   // Before express.json(): webhook signatures are verified over the raw bytes, which a JSON parser would consume.
-  app.use('/api/hooks', webhookReceiverRouter(triggerService));
+  app.use('/api/hooks', webhookReceiverRouter(triggerService, limiter));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  app.get('/health', async (_req, res) => {
-    await db.execute(sql`select 1`);
+  /**
+   * LIVENESS: "is this process alive?" Deliberately checks nothing else. If it pinged Postgres, a database
+   * blip would make the orchestrator (Kubernetes) restart EVERY API instance at once, turning a short
+   * outage into a long one.
+   */
+  app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
 
-  app.use('/api/auth', authRouter(auth, tokens, { secureCookies: env.NODE_ENV === 'production' }));
+  /** READINESS: "should the load balancer send me traffic?" Here dependencies DO matter: 503 takes the instance out of rotation. */
+  app.get('/ready', async (_req, res) => {
+    const timeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, r) => setTimeout(() => r(new Error('timeout')), 1000).unref())]);
+    const [pg, rd] = await Promise.allSettled([timeout(db.execute(sql`select 1`)), timeout(redis.ping())]);
+    const checks = { postgres: pg.status === 'fulfilled' ? 'ok' : 'down', redis: rd.status === 'fulfilled' ? 'ok' : 'down' };
+    res.status(pg.status === 'fulfilled' && rd.status === 'fulfilled' ? 200 : 503).json({ status: checks.postgres === 'ok' && checks.redis === 'ok' ? 'ready' : 'not ready', checks });
+  });
+
+  app.use('/api/auth', authRouter(auth, tokens, limiter, { secureCookies: env.NODE_ENV === 'production' }));
 
   app.use('/api/workflows/:id/triggers', triggersRouter(triggerService, tokens));
   app.use('/api/workflows', workflowsRouter(workflowService, tokens));
   app.use('/api/credentials', credentialsRouter(credentialService, tokens));
-  app.use('/api', runsRouter(runService, tokens));
+  app.use('/api', runsRouter(runService, tokens, limiter));
   app.use('/api', eventsRouter({ db, runs: runService, bus, tokens, logger }, { catchUpIntervalMs: env.SSE_CATCHUP_INTERVAL_MS }));
 
   app.use(notFoundHandler);

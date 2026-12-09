@@ -1,13 +1,11 @@
 import '@fontsource-variable/archivo/wdth.css';
 import '@fontsource-variable/jetbrains-mono';
-import '@xyflow/react/dist/base.css';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/lamp.css';
 import './styles/shell.css';
 import './styles/auth.css';
 import './styles/workflows.css';
-import './styles/diagram.css';
 import './styles/editor.css';
 import './styles/run.css';
 import './styles/triggers.css';

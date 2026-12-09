@@ -299,7 +299,27 @@ try {
   await page.waitForURL('**/sign-in');
   check(true, 'after signing out, protected pages redirect to sign in (refresh cookie revoked)');
 
-  const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|412|400)/.test(e));
+  // ── Phase 8: code splitting and sign-in limits ──────────────────────────────────────────────
+  const fresh = await context.newPage();
+  const requested: string[] = [];
+  fresh.on('request', (r) => requested.push(r.url()));
+  await fresh.goto(`${WEB}/sign-in`);
+  await fresh.getByRole('button', { name: 'Sign in' }).waitFor();
+  const editorCode = requested.filter((u) => /xyflow|WorkflowPage|RunPage/.test(u));
+  check(editorCode.length === 0, `the sign-in page does not download the editor (React Flow loads with the first workflow page)${editorCode.length ? ': ' + editorCode.join(', ') : ''}`);
+  const target = `locked-${randomUUID().slice(0, 8)}@example.com`;
+  for (let i = 0; i < 6; i++) {
+    await fresh.getByLabel('Email').fill(target);
+    await fresh.getByLabel('Password').fill('not-the-password');
+    await fresh.getByRole('button', { name: 'Sign in' }).click();
+    await fresh.locator('[role=alert]').waitFor();
+  }
+  await fresh.getByText(/Too many failed sign-in attempts for this account\. Try again in \d+ (seconds|minutes?)\./).waitFor();
+  check(true, 'after 5 wrong passwords the account is paused, and the page says for how long');
+  await shot(fresh, 'sign-in-rate-limited');
+  await fresh.close();
+
+  const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|412|400|429)/.test(e));
   check(relevant.length === 0, `no unexpected console errors${relevant.length ? `: ${relevant.join(' | ')}` : ''}`);
   console.log(`\nAll checks passed. Screenshots in ${shots}/`);
 } catch (err) {

@@ -8,6 +8,8 @@ import type { TokenService } from '../../lib/tokens.js';
 import { authenticate, requireAuth } from '../../middleware/authenticate.js';
 import { validateBody } from '../../middleware/validate.js';
 import { SIGNATURE_HEADER } from './signature.js';
+import { rateLimit, type RateLimiter } from '../../lib/rate-limit.js';
+import { RATE_RULES } from '../../lib/rate-rules.js';
 import type { TriggerService } from './triggers.service.js';
 
 const EnabledSchema = z.object({ enabled: z.boolean() });
@@ -56,9 +58,12 @@ export function triggersRouter(service: TriggerService, tokens: TokenService): R
  * The PUBLIC receiver: no session, the signature is the authentication. Mounted BEFORE express.json(),
  * because the HMAC is over the exact bytes received and a JSON parser would consume and discard them.
  */
-export function webhookReceiverRouter(service: TriggerService): Router {
+export function webhookReceiverRouter(service: TriggerService, limiter: RateLimiter): Router {
   const router = Router();
-  router.post('/:triggerId', express.raw({ type: () => true, limit: '256kb' }), async (req, res) => {
+  // Per trigger, and BEFORE reading the body or checking the signature: rejecting a flood must be cheaper
+  // than serving it. (An HMAC check and a 256 KB read are cheap, but not free, and floods are large.)
+  const perTrigger = rateLimit(limiter, RATE_RULES.webhook, (req) => String(req.params.triggerId), 'requests to this webhook');
+  router.post('/:triggerId', perTrigger, express.raw({ type: () => true, limit: '256kb' }), async (req, res) => {
     const { run, created } = await service.receive(uuidParam(req, 'triggerId'), {
       rawBody: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
       contentType: req.get('content-type'),

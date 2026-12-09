@@ -11,7 +11,7 @@ import { createUser, setupTestApp } from './helpers.js';
 import { httpTask, logTask, retry, runHelpers } from './run-helpers.js';
 
 // Catch-up timer effectively OFF for the main app: anything that arrives promptly arrived via Pub/Sub.
-const { app, request, startWorker, db, env, logger, taskQueue, bus } = setupTestApp({ SSE_CATCHUP_INTERVAL_MS: '60000' });
+const { app, request, startWorker, db, redis, env, logger, taskQueue, bus } = setupTestApp({ SSE_CATCHUP_INTERVAL_MS: '60000' });
 
 let api: FakeApi;
 let alice: string;
@@ -199,7 +199,7 @@ describe('SSE stream', () => {
 describe('when Pub/Sub messages are lost', () => {
   /** A second API instance sharing the DB, with its own bus and timing. */
   async function apiWith(bus: EventBus, catchUpIntervalMs: number): Promise<string> {
-    return listen(createApp({ db, env: { ...env, SSE_CATCHUP_INTERVAL_MS: catchUpIntervalMs }, logger, taskQueue, bus }));
+    return listen(createApp({ db, redis, env: { ...env, SSE_CATCHUP_INTERVAL_MS: catchUpIntervalMs }, logger, taskQueue, bus }));
   }
 
   /** Wraps the real bus, letting a test tamper with what a subscriber receives. */

@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { signOut } from '../api/endpoints';
 import { useSession } from '../features/auth/use-session';
@@ -35,7 +36,10 @@ export function AppShell() {
         </button>
       </nav>
       <main className="shell__main">
-        <Outlet />
+        {/* Inside the shell, so the rail stays put while a page's code loads. */}
+        <Suspense fallback={<div className="page muted">Loading…</div>}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );

@@ -1,3 +1,7 @@
+// Imported here, not in main.tsx, so they travel in the lazy chunk with the diagram. React Flow's base
+// first, ours second: same order (and so the same cascade) as before.
+import '@xyflow/react/dist/base.css';
+import '../../styles/diagram.css';
 import { BaseEdge, getSmoothStepPath, Handle, Position, type Edge, type EdgeProps, type NodeProps } from '@xyflow/react';
 import { createContext, useContext } from 'react';
 import { Lamp, STATE_WORDS } from '../../components/Lamp';

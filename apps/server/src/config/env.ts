@@ -45,6 +45,34 @@ const EnvSchema = z.object({
   SCHEDULER_INTERVAL_MS: z.coerce.number().int().positive().default(5_000),
   /** Webhook signatures older (or newer) than this are rejected — limits how long a captured request can be replayed. */
   WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
+  /**
+   * SSRF exceptions for HTTP tasks, as CIDRs ("127.0.0.0/8,::1/128"). Empty in production: tasks may then
+   * only reach public addresses. Local development sets loopback so tasks can call services on this machine.
+   */
+  HTTP_TASK_ALLOWED_CIDRS: z
+    .string()
+    .default('')
+    .transform((s) => s.split(',').map((c) => c.trim()).filter(Boolean)),
+  /** JSONata runs in this many killable worker threads per worker process. */
+  TRANSFORM_THREADS: z.coerce.number().int().min(1).max(32).default(2),
+  /** A transform that takes longer is stopped (the thread is terminated). */
+  TRANSFORM_TIMEOUT_MS: z.coerce.number().int().positive().default(2_000),
+  /** Heap limit of each transform thread. */
+  /** Heap limit of each transform thread. At least 64: smaller heaps can crash the whole process on OOM (see expression-sandbox.ts). */
+  TRANSFORM_MAX_MEMORY_MB: z.coerce.number().int().min(64).default(64),
+  /** Finished runs (with their tasks and events) older than this are deleted. */
+  RUN_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
+  RETENTION_INTERVAL_MS: z.coerce.number().int().positive().default(60 * 60 * 1000),
+  /** Off only for tests and load tests. */
+  RATE_LIMITS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  /**
+   * Express `trust proxy`: how many reverse proxies sit in front of the API (0 = none). It decides which
+   * X-Forwarded-For entry becomes req.ip; trusting more hops than exist lets clients spoof their IP.
+   */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

@@ -40,6 +40,7 @@ function spawnWorker(): ChildProcess {
       REDIS_URL: env.REDIS_URL,
       JWT_ACCESS_SECRET: env.JWT_ACCESS_SECRET,
       CREDENTIALS_ENCRYPTION_KEY: env.CREDENTIALS_ENCRYPTION_KEY,
+      HTTP_TASK_ALLOWED_CIDRS: env.HTTP_TASK_ALLOWED_CIDRS.join(","),
       TASK_QUEUE_NAME: queueName, // same queue as this test file
       WORKER_CONCURRENCY: '2',
       HEARTBEAT_INTERVAL_MS: '100',

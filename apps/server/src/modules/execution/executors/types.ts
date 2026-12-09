@@ -1,5 +1,7 @@
 import type { CredentialSecret, TaskDefinition, TemplateContext } from '@flowforge/shared';
 import type { Logger } from 'pino';
+import type { SafeHttp } from '../../../lib/net/safe-http.js';
+import type { ExpressionSandbox } from '../../../lib/sandbox/expression-sandbox.js';
 
 export interface ExecutorContext {
   runId: string;
@@ -13,6 +15,16 @@ export interface ExecutorContext {
   emitLog: (level: string, message: string) => Promise<void>;
   /** Decrypted credential of the run's owner. Rejects with a non-retryable TaskError if it is gone. */
   getCredential: (id: string) => Promise<CredentialSecret>;
+  /** Outbound HTTP with the SSRF policy applied to every connection and redirect. */
+  http: SafeHttp;
+  /** Kill-able worker threads for JSONata. */
+  sandbox: ExpressionSandbox;
+}
+
+/** Long-lived, per-process services handed to every executor. */
+export interface ExecutorServices {
+  http: SafeHttp;
+  sandbox: ExpressionSandbox;
 }
 
 /** Strategy pattern: one function per task type, selected by `task.type`. */

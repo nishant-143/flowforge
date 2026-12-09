@@ -4,12 +4,14 @@ import { authenticate, requireAuth } from '../../middleware/authenticate.js';
 import { validateBody } from '../../middleware/validate.js';
 import { uuidParam } from '../../lib/http.js';
 import { hashJson, readIdempotencyKey } from '../../lib/idempotency.js';
+import { rateLimit, type RateLimiter } from '../../lib/rate-limit.js';
+import { RATE_RULES } from '../../lib/rate-rules.js';
 import type { TokenService } from '../../lib/tokens.js';
 import type { RunService } from './runs.service.js';
 
 const StartRunSchema = z.object({ input: z.record(z.string(), z.unknown()).default({}) });
 
-export function runsRouter(runs: RunService, tokens: TokenService): Router {
+export function runsRouter(runs: RunService, tokens: TokenService, limiter: RateLimiter): Router {
   const router = Router();
   const auth = authenticate(tokens); // per-route, so unknown /api/* paths still 404 rather than 401
 
@@ -20,7 +22,8 @@ export function runsRouter(runs: RunService, tokens: TokenService): Router {
    * With an Idempotency-Key, a retry of the same request returns the SAME run with 200 and
    * `Idempotent-Replayed: true` (Stripe's header name) instead of starting a second one.
    */
-  router.post('/workflows/:id/runs', auth, validateBody(StartRunSchema), async (req, res) => {
+  const perUser = rateLimit(limiter, RATE_RULES.startRun, (req) => requireAuth(req).userId, 'runs started');
+  router.post('/workflows/:id/runs', auth, perUser, validateBody(StartRunSchema), async (req, res) => {
     const key = readIdempotencyKey(req);
     const { input } = req.body as z.infer<typeof StartRunSchema>;
     const { run, created } = await runs.start(requireAuth(req).userId, uuidParam(req, 'id'), input, {

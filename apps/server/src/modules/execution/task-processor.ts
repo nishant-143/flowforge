@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Database } from '../../db/client.js';
 import { taskRuns, workflowRuns } from '../../db/schema.js';
-import { getExecutor, TaskError } from './executors/index.js';
+import { getExecutor, TaskError, type ExecutorServices } from './executors/index.js';
 import type { Orchestrator, TaskError as SerializedError, TaskResult } from './orchestrator.js';
 import type { TaskJobData } from './queue.js';
 import { CredentialUnavailableError } from '../credentials/credentials.service.js';
@@ -34,6 +34,8 @@ interface ProcessorDeps {
   heartbeatIntervalMs: number;
   /** Decrypts a credential for a run's owner. (CredentialService in production; a fake in some tests.) */
   credentials: { resolve(ownerId: string, id: string): Promise<CredentialSecret> };
+  /** SSRF-safe HTTP client and JSONata sandbox, shared by all tasks of this process. */
+  services: ExecutorServices;
 }
 
 export interface TaskProcessor {
@@ -52,7 +54,7 @@ export interface TaskProcessor {
  * The BullMQ job "completes" even when the TASK fails: a task failure is a business outcome recorded
  * in Postgres. Retries are scheduled by the orchestrator (state in Postgres), not by BullMQ.
  */
-export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs, credentials }: ProcessorDeps): TaskProcessor {
+export function createTaskProcessor({ db, orchestrator, logger, workerId, heartbeatIntervalMs, credentials, services }: ProcessorDeps): TaskProcessor {
   /** taskRunId → controller of the execution currently running in THIS process. */
   const inFlight = new Map<string, AbortController>();
 
@@ -112,6 +114,8 @@ export function createTaskProcessor({ db, orchestrator, logger, workerId, heartb
           signal,
           logger: log,
           emitLog: (level, message) => orchestrator.appendTaskLog(runId, task.key, attempt, level, message),
+          http: services.http,
+          sandbox: services.sandbox,
           // Always the RUN's owner: a task can only ever use its own owner's credentials.
           getCredential: (id) =>
             credentials.resolve(run!.ownerId, id).catch((err: unknown) => {

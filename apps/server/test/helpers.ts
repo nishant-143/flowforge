@@ -18,6 +18,7 @@ import { isPgError } from '../src/lib/errors.js';
 import { SecretBox } from '../src/lib/secret-box.js';
 import { CredentialService } from '../src/modules/credentials/credentials.service.js';
 import { Scheduler } from '../src/modules/triggers/scheduler.js';
+import { createExecutorServices } from '../src/modules/execution/executor-services.js';
 
 /** Fixed, test-only key (32 zero-ish bytes would also do; a real deployment uses `openssl rand -base64 32`). */
 export const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -30,6 +31,10 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     JWT_ACCESS_SECRET: 'test-secret-that-is-at-least-32-characters',
     LOG_LEVEL: 'silent',
     CREDENTIALS_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
+    // Test fixtures (fake APIs) listen on loopback. The SSRF tests build their own strict policy.
+    HTTP_TASK_ALLOWED_CIDRS: '127.0.0.0/8,::1/128',
+    // Most test files sign in and start runs far faster than any human; rate-limit.test.ts turns this on.
+    RATE_LIMITS_ENABLED: 'false',
     // Fast reliability timings so tests observe heartbeats/reconciliation in ~1 s, not minutes.
     HEARTBEAT_INTERVAL_MS: '100',
     STALE_TASK_AFTER_MS: '1000',
@@ -47,9 +52,10 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
   const taskQueue = new BullTaskQueue(redis, queueName);
   const bus = new RedisEventBus(redis, env.EVENTS_CHANNEL_PREFIX, logger);
   const orchestrator = new Orchestrator(db, taskQueue, bus, logger);
-  const app = createApp({ db, env, logger, taskQueue, bus });
+  const app = createApp({ db, redis, env, logger, taskQueue, bus });
   const box = SecretBox.fromBase64(env.CREDENTIALS_ENCRYPTION_KEY, env.CREDENTIALS_PREVIOUS_KEYS);
   const credentials = new CredentialService(db, box);
+  const services = createExecutorServices(env);
   const workers: Worker[] = [];
 
   /** Starts an in-process worker — the same code `src/worker.ts` runs, minus process plumbing. */
@@ -61,6 +67,7 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
       workerId: opts.workerId ?? 'test-worker',
       heartbeatIntervalMs: env.HEARTBEAT_INTERVAL_MS,
       credentials,
+      services,
     });
     const worker = createTaskWorker(redis, queueName, opts.concurrency ?? 10, processor);
     if (opts.listenForCancel !== false) {
@@ -108,12 +115,13 @@ export function setupTestApp(envOverrides: Record<string, string> = {}) {
     await Promise.all(workers.map((w) => w.close()));
     await taskQueue.queue.obliterate({ force: true });
     await taskQueue.close();
+    await services.close();
     await bus.close();
     redis.disconnect();
     await pool.end();
   });
 
-  return { app, db, env, bus, box, logger, taskQueue, orchestrator, credentials, startWorker, createReconciler, createScheduler, queueName, request: () => supertest(app) };
+  return { app, db, redis, env, bus, box, logger, taskQueue, orchestrator, credentials, startWorker, createReconciler, createScheduler, queueName, request: () => supertest(app) };
 }
 
 /** Extract the raw refresh token value from a Set-Cookie header. */
