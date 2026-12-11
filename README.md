@@ -51,24 +51,30 @@ state change is written to Postgres in one transaction together with the event t
 are enqueued and events published only **after commit**, and the reconciler repairs whatever a crash
 lost in between.
 
-Design docs explain the decisions behind each part:
+### What happens when you click Run
 
-| Doc | Covers |
-|---|---|
-| [ARCHITECTURE](docs/ARCHITECTURE.md) | System overview, tech choices and why |
-| [EXECUTION_ENGINE](docs/EXECUTION_ENGINE.md) | DAG scheduling, claims, fan-out/fan-in, lock ordering |
-| [RELIABILITY](docs/RELIABILITY.md) | Fencing tokens, heartbeats, reconciler, at-least-once delivery |
-| [REALTIME](docs/REALTIME.md) | Run events, Pub/Sub, SSE with catch-up |
-| [TRIGGERS_AND_CREDENTIALS](docs/TRIGGERS_AND_CREDENTIALS.md) | Webhooks, cron, idempotency keys, secret encryption |
-| [HARDENING](docs/HARDENING.md) | SSRF, sandboxing, rate limits, retention |
-| [FRONTEND](docs/FRONTEND.md) | React, TanStack Query, Zustand, the editor and live runs |
-| [DEPLOYMENT](docs/DEPLOYMENT.md) | Running it in production with Docker Compose + Caddy |
+1. **API** validates the request and, in **one Postgres transaction**, creates the run, a row per task
+   (roots `queued`, the rest `pending`) and a `run.created` event. If an `Idempotency-Key` was already
+   used, the existing run comes back instead.
+2. **After commit**, root tasks are enqueued in BullMQ and the event is published on Redis Pub/Sub.
+   The browser's SSE stream shows the run start.
+3. A **worker** claims a task with a compare-and-set (`queued → running`, `attempt + 1`). That attempt
+   number is a **fencing token**: if this worker stalls and the task is handed to someone else, its late
+   result is rejected.
+4. The worker executes the task (HTTP, JSONata transform or log) and sends heartbeats while it runs.
+5. On completion the orchestrator locks the run row, records the attempt, and either:
+   - schedules a **retry** with backoff (transient error and attempts left),
+   - **enqueues every child whose parents have all succeeded** (fan-out / fan-in), or
+   - marks the task failed and its descendants `skipped`, while independent branches keep running.
+6. When no task is active, the run is finished as `succeeded`, `failed` or `cancelled`. A failed run
+   can be **resumed**: successful outputs are reused and only the failed part runs again.
+7. If a worker dies mid-task, its heartbeats stop and the **reconciler** requeues the task.
 
 ## Tech stack
 
 **Backend:** TypeScript, Node.js, Express 5, PostgreSQL + Drizzle ORM, Redis + BullMQ, Zod, JSONata, pino<br>
 **Frontend:** React 19, Vite, TanStack Query, Zustand, React Flow, React Router<br>
-**Testing / Ops:** Vitest, Supertest, Testing Library, Docker, GitHub Actions, Caddy
+**Testing / Ops:** Vitest, Supertest, Testing Library, Docker Compose (local infra), GitHub Actions
 
 ## Run it locally
 
@@ -94,20 +100,57 @@ npm test            # all workspaces
 npm run typecheck
 ```
 
-CI runs typecheck, all tests and the web build on every push and pull request, and checks that both
-Docker images build.
+CI runs typecheck, all tests and the web build on every push and pull request.
 
-## Deploy
+## Example workflow
 
-One command on any Linux server with Docker. Caddy serves the UI, proxies the API and gets HTTPS
-certificates automatically:
+Fetch a user, then fetch their posts and summarise them in parallel. Tasks pass data with
+`{{ templates }}`, and transforms are [JSONata](https://jsonata.org) expressions over `{ input, tasks }`:
 
-```bash
-cp .env.production.example .env.production   # set DOMAIN and the secrets
-docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+```json
+{
+  "tasks": [
+    {
+      "key": "fetchUser", "name": "Fetch user", "type": "http",
+      "config": { "method": "GET", "url": "https://jsonplaceholder.typicode.com/users/{{ input.userId }}" },
+      "retry": { "maxAttempts": 3, "backoff": "exponential", "initialDelayMs": 1000 }
+    },
+    {
+      "key": "fetchPosts", "name": "Fetch posts", "type": "http", "dependsOn": ["fetchUser"],
+      "config": { "method": "GET", "url": "https://jsonplaceholder.typicode.com/posts?userId={{ tasks.fetchUser.output.body.id }}" }
+    },
+    {
+      "key": "summary", "name": "Summarise", "type": "transform", "dependsOn": ["fetchUser", "fetchPosts"],
+      "config": { "expression": "{ 'name': tasks.fetchUser.output.body.name, 'posts': $count(tasks.fetchPosts.output.body) }" }
+    },
+    {
+      "key": "done", "name": "Log", "type": "log", "dependsOn": ["summary"],
+      "config": { "message": "{{ tasks.summary.output.name }} has {{ tasks.summary.output.posts }} posts" }
+    }
+  ]
+}
 ```
 
-Step-by-step guide (including a free Azure for Students VM): **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+Saving validates the graph: cycles, unknown dependencies, and templates that read a task that is not
+an ancestor (which would be a race) are rejected with errors that point at the task.
+
+## API overview
+
+All routes are under `/api` and need a bearer access token, except auth and webhooks.
+
+| Method | Route | Purpose |
+|---|---|---|
+| `POST` | `/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout` | Sessions (short-lived JWT + rotating refresh cookie) |
+| `GET` `POST` | `/workflows` | List (cursor pagination, search) / create |
+| `PUT` | `/workflows/:id/definition` | Save the graph as a new immutable version |
+| `GET` | `/workflows/:id/versions` | Version history (`…/versions/:v/restore` to roll back) |
+| `POST` | `/workflows/:id/runs` | Start a run (`{ "input": {…} }`, optional `Idempotency-Key` header) |
+| `GET` | `/runs/:runId` | Run with task states, outputs and attempts |
+| `GET` | `/runs/:runId/stream` | Live run events over SSE (resumable with `Last-Event-ID`) |
+| `POST` | `/runs/:runId/cancel`, `/runs/:runId/resume` | Cancel a run / resume a failed one |
+| `PUT` `POST` | `/workflows/:id/triggers/schedule`, `…/triggers/webhook` | Cron schedule / signed webhook URL |
+| `POST` | `/hooks/:triggerId` | Webhook receiver (HMAC signature, replay window) |
+| `GET` `POST` `PUT` `DELETE` | `/credentials` | Encrypted secrets for HTTP tasks (values never returned) |
 
 ## Project layout
 
@@ -116,5 +159,4 @@ apps/server     API + worker (Express, BullMQ, Drizzle), tests, migrations, load
 apps/web        React frontend
 packages/shared Workflow schema, DAG analysis, templates, retry and cron logic (used by both)
 docs/           Design docs and screenshots
-deploy/         Caddyfile for production
 ```
