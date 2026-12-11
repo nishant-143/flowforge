@@ -1,0 +1,88 @@
+# Production stack for a single server (any VM with Docker: Azure, DigitalOcean, Hetzner, AWS EC2 …).
+#   cp .env.production.example .env.production   # fill it in
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# See docs/DEPLOYMENT.md.
+
+x-server-env: &server-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://flowforge:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/flowforge
+  REDIS_URL: redis://redis:6379
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET}
+  CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:?set CREDENTIALS_ENCRYPTION_KEY}
+  CREDENTIALS_PREVIOUS_KEYS: ${CREDENTIALS_PREVIOUS_KEYS:-}
+  CORS_ORIGIN: https://${DOMAIN:?set DOMAIN}
+  # Caddy is the one proxy in front of the API.
+  TRUST_PROXY_HOPS: "1"
+  # Empty: HTTP tasks may only reach public addresses (SSRF protection fully on).
+  HTTP_TASK_ALLOWED_CIDRS: ""
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: flowforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: flowforge
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flowforge"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  # One-shot: applies database migrations, then exits. api and worker start only after it succeeds.
+  migrate:
+    build: { context: ., dockerfile: apps/server/Dockerfile }
+    image: flowforge-server
+    command: ["node", "--import", "tsx", "src/db/migrate.ts"]
+    environment: *server-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    image: flowforge-server
+    restart: unless-stopped
+    command: ["node", "--import", "tsx", "src/api.ts"]
+    environment: *server-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    image: flowforge-server
+    restart: unless-stopped
+    command: ["node", "--import", "tsx", "src/worker.ts"]
+    environment: *server-env
+    # Let in-flight tasks finish on deploys (the worker drains for up to 30 s on SIGTERM).
+    stop_grace_period: 35s
+    # Backstop for the JSONata sandbox: the per-thread heap limit is not enforced on every host, so cap
+    # the container too. A runaway transform can then only take down this worker (restarted automatically).
+    mem_limit: 1g
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes: [caddydata:/data]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:

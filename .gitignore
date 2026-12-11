@@ -7,3 +7,4 @@ coverage/
 
 # Default output folder of apps/web/e2e/smoke.ts
 e2e-screenshots/
+.env.production
