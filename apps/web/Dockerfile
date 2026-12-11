@@ -1,7 +1,7 @@
 # Web image: builds the React app, then serves it with Caddy, which also proxies /api to the API
 # and gets HTTPS certificates automatically. Build from the repository root:
 #   docker build -f apps/web/Dockerfile -t flowforge-web .
-FROM node:22-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/

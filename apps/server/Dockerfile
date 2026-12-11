@@ -1,7 +1,7 @@
 # API + worker image. Build from the repository root:
 #   docker build -f apps/server/Dockerfile -t flowforge-server .
 # The same image runs both processes; the command picks which one (see docker-compose.prod.yml).
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
 
