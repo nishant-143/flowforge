@@ -72,7 +72,7 @@ Design docs explain the decisions behind each part:
 
 ## Run it locally
 
-Requirements: Node 22+, Docker.
+Requirements: **Node 26+** (on Node 22 a transform that exhausts its 64 MB thread heap crashes the whole process instead of just the thread), Docker.
 
 ```bash
 npm install

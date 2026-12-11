@@ -9,5 +9,5 @@
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down"
   },
-  "engines": { "node": ">=22" }
+  "engines": { "node": ">=26" }
 }
